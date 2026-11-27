@@ -114,7 +114,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="container-fluid py-4">
+<div class="container-fluid py-4" id="notifRoot">
     <!-- Page Header -->
     <div class="row mb-4">
         <div class="col-12">
@@ -144,24 +144,23 @@
         <div class="col-12">
             <ul class="nav filter-tabs" role="tablist">
                 <li class="nav-item">
-                    <a class="nav-link active" href="{{ url_for('dashboard.notifications') }}">
+                    <a class="nav-link {% if filter_type not in ('unread', 'urgent') %}active{% endif %}" href="{{ url_for('dashboard.notifications') }}">
                         All Notifications
-                        {% if notifications and notifications.total > 0 %}
-                        <span class="badge bg-primary rounded-pill ms-1">{{ notifications.total }}</span>
+                        {% if all_count > 0 %}
+                        <span class="badge bg-primary rounded-pill ms-1">{{ all_count }}</span>
                         {% endif %}
                     </a>
                 </li>
                 <li class="nav-item">
-                    <a class="nav-link" href="{{ url_for('dashboard.notifications', filter='unread') }}">
+                    <a class="nav-link {% if filter_type == 'unread' %}active{% endif %}" href="{{ url_for('dashboard.notifications', filter='unread') }}">
                         Unread
-                        {% set unread_count = notifications.items | selectattr('is_read', 'equalto', 0) | list | length if notifications and notifications.items else 0 %}
-                        {% if unread_count > 0 %}
-                        <span class="badge bg-danger rounded-pill ms-1">{{ unread_count }}</span>
+                        {% if unread_total > 0 %}
+                        <span class="badge bg-danger rounded-pill ms-1">{{ unread_total }}</span>
                         {% endif %}
                     </a>
                 </li>
                 <li class="nav-item">
-                    <a class="nav-link" href="{{ url_for('dashboard.notifications', filter='urgent') }}">
+                    <a class="nav-link {% if filter_type == 'urgent' %}active{% endif %}" href="{{ url_for('dashboard.notifications', filter='urgent') }}">
                         Urgent
                     </a>
                 </li>
@@ -255,7 +254,7 @@
                         <div class="d-flex justify-content-between align-items-center p-3">
                             <div class="text-muted">
                                 Showing {{ (notifications.page - 1) * notifications.per_page + 1 }} 
-                                to {{ min(notifications.page * notifications.per_page, notifications.total) }} 
+                                to {{ [notifications.page * notifications.per_page, notifications.total] | min }} 
                                 of {{ notifications.total }} notifications
                             </div>
                             <nav>
@@ -351,12 +350,14 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'X-CSRFToken': '{{ csrf_token() }}',
             }
         })
         .then(response => response.json())
         .then(data => {
             hideLoading();
             if (data.success) {
+                refreshBell();
                 // Update UI
                 const notificationElement = document.querySelector(`[data-notification-id="${notificationId}"]`);
                 if (notificationElement) {
@@ -397,12 +398,14 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'X-CSRFToken': '{{ csrf_token() }}',
             }
         })
         .then(response => response.json())
         .then(data => {
             hideLoading();
             if (data.success) {
+                refreshBell();
                 // Update UI
                 const notificationElement = document.querySelector(`[data-notification-id="${notificationId}"]`);
                 if (notificationElement) {
@@ -443,6 +446,7 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'X-CSRFToken': '{{ csrf_token() }}',
             }
         })
         .then(response => response.json())
@@ -474,12 +478,14 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'X-CSRFToken': '{{ csrf_token() }}',
             }
         })
         .then(response => response.json())
         .then(data => {
             hideLoading();
             if (data.success) {
+                refreshBell();
                 // Remove notification from UI
                 const notificationElement = document.querySelector(`[data-notification-id="${notificationId}"]`);
                 if (notificationElement) {
@@ -549,17 +555,38 @@
         });
     }
 
-    // Auto-refresh every 5 minutes to check for new notifications
-    setInterval(() => {
-        // Check for new notifications without full page reload
-        fetch('/lecturer/dashboard/notifications?check_new=true')
-            .then(response => response.json())
-            .then(data => {
-                if (data.has_new) {
-                    showToast('New Notification', 'You have new notifications. Refresh to see them.', 'info');
-                }
-            })
-            .catch(error => console.error('Error checking for new notifications:', error));
-    }, 300000); // 5 minutes
+    // Ask the navbar bell to re-read the counts right away (it also polls by itself)
+    function refreshBell() {
+        if (window.NotificationBell) {
+            window.NotificationBell.refresh();
+        }
+    }
+
+    // Live update: the bell in the navbar polls /notifications/summary. When the
+    // unread count, the total or the newest notification changes (a new message,
+    // or a change made in another tab), re-fetch this page and swap the content.
+    let liveRefreshBusy = false;
+    document.addEventListener('notifications:changed', function () {
+        if (liveRefreshBusy) return;
+        const overlay = document.getElementById('loadingOverlay');
+        if (overlay && !overlay.classList.contains('d-none')) return;   // an action is in progress
+
+        liveRefreshBusy = true;
+        fetch(window.location.href, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'same-origin',
+            cache: 'no-store'
+        })
+        .then(response => response.text())
+        .then(html => {
+            const fresh = new DOMParser().parseFromString(html, 'text/html').getElementById('notifRoot');
+            const current = document.getElementById('notifRoot');
+            if (fresh && current) {
+                current.replaceWith(fresh);
+            }
+        })
+        .catch(error => console.error('Live refresh failed:', error))
+        .finally(() => { liveRefreshBusy = false; });
+    });
 </script>
 {% endblock %}

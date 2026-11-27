@@ -66,7 +66,7 @@ class Attendance(db.Model):
     timestamp = db.Column(
         db.DateTime, 
         nullable=False, 
-        default=datetime.utcnow,
+        default=datetime.now,   # local server time, like the session dates and times it is compared with
         index=True
     )
     status = db.Column(

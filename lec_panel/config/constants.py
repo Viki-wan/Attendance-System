@@ -80,10 +80,12 @@ class SessionStatus:
 class AttendanceMethod:
     FACE_RECOGNITION = 'face_recognition'
     MANUAL = 'manual'
+    API = 'api'
+    BULK_IMPORT = 'bulk_import'
     RFID = 'rfid'
     QR_CODE = 'qr_code'
     
-    ALL = [FACE_RECOGNITION, MANUAL, RFID, QR_CODE]
+    ALL = [FACE_RECOGNITION, MANUAL, API, BULK_IMPORT, RFID, QR_CODE]
 
 
 # Notification Types
@@ -479,6 +481,8 @@ SESSION_STATUS = {
 ATTENDANCE_METHOD = {
     'FACE_RECOGNITION': AttendanceMethod.FACE_RECOGNITION,
     'MANUAL': AttendanceMethod.MANUAL,
+    'API': AttendanceMethod.API,
+    'BULK_IMPORT': AttendanceMethod.BULK_IMPORT,
     'RFID': AttendanceMethod.RFID,
     'QR_CODE': AttendanceMethod.QR_CODE
 }

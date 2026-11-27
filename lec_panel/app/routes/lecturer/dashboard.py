@@ -1,15 +1,15 @@
 """
 Lecturer Dashboard Routes
 Main dashboard with statistics, quick actions, and session overview
-Enhanced with caching, better error handling, and real-time features
+Enhanced with better error handling and real-time features
 """
 
 from flask import Blueprint, render_template, jsonify, request, flash, redirect, url_for
 from flask_login import login_required, current_user
 from datetime import datetime, date, timedelta
 from functools import wraps
+from sqlalchemy import text
 import logging
-import traceback
 
 from app.services.dashboard_service import DashboardService
 from app.services.session_service import SessionService
@@ -35,7 +35,7 @@ def log_activity(activity_type):
                     user_type='instructor',
                     activity_type=activity_type,
                     description=f'{activity_type} action performed',
-                    timestamp=datetime.now()
+                    timestamp=datetime.utcnow()  # stored as UTC, like every other activity row
                 )
                 db.session.add(log)
                 db.session.commit()
@@ -71,26 +71,6 @@ def index():
         logger.info(f'Step 2: Dashboard data loaded')
         logger.info(f'Dashboard keys: {dashboard_data.keys() if dashboard_data else "None"}')
         
-        # DEBUG: Log actual data values
-        if dashboard_data:
-            logger.info(f'Quick stats: {dashboard_data.get("quick_stats")}')
-            logger.info(f'Statistics: {dashboard_data.get("statistics")}')
-            logger.info(f'Today sessions count: {len(dashboard_data.get("today_sessions", []))}')
-            logger.info(f'Low attendance alerts count: {len(dashboard_data.get("low_attendance_alerts", []))}')
-        
-        # Get instructor's classes
-        logger.info(f'Step 3: Loading instructor classes')
-        instructor_classes = db.session.query(Class)\
-            .join(ClassSession, Class.class_id == ClassSession.class_id)\
-            .filter(
-                ClassSession.created_by == current_user.instructor_id,
-                Class.is_active == 1
-            )\
-            .distinct()\
-            .all()
-        
-        logger.info(f'Step 4: Found {len(instructor_classes)} classes')
-        
         # SAFETY CHECK: Ensure all required keys exist
         if dashboard_data:
             # Ensure quick_stats exists and has required structure
@@ -121,7 +101,6 @@ def index():
         return render_template(
             'lecturer/dashboard.html',
             dashboard=dashboard_data,
-            classes=instructor_classes,
             current_date=date.today(),
             current_user=current_user
         )
@@ -154,7 +133,6 @@ def index():
         return render_template(
             'lecturer/dashboard.html', 
             dashboard=empty_dashboard,
-            classes=[],
             current_date=date.today(),
             current_user=current_user
         )
@@ -192,53 +170,6 @@ def refresh_data():
     except Exception as e:
         logger.error(f'Error refreshing dashboard: {str(e)}', exc_info=True)
         return jsonify({'success': False, 'error': 'Failed to refresh dashboard data'}), 500
-
-
-@dashboard_bp.route('/clear-cache')
-@login_required
-@active_account_required
-def clear_cache():
-    """Clear all cache for current instructor - DEBUG ONLY"""
-    dashboard_service = DashboardService()
-    
-    try:
-        dashboard_service.invalidate_cache(current_user.instructor_id)
-        flash('Cache cleared successfully. Dashboard will reload with fresh data.', 'success')
-        logger.info(f'Cache manually cleared for instructor {current_user.instructor_id}')
-        return redirect(url_for('dashboard.index', refresh='true'))
-    
-    except Exception as e:
-        logger.error(f'Error clearing cache: {str(e)}')
-        flash('Error clearing cache', 'error')
-        return redirect(url_for('dashboard.index'))
-
-
-@dashboard_bp.route('/debug-data')
-@login_required
-@active_account_required
-def debug_data():
-    """DEBUG ROUTE: View raw dashboard data - Remove in production"""
-    dashboard_service = DashboardService()
-    
-    try:
-        # Get fresh data (bypass cache)
-        dashboard_service.invalidate_cache(current_user.instructor_id)
-        dashboard_data = dashboard_service.get_dashboard_data(
-            instructor_id=current_user.instructor_id
-        )
-        
-        # Return as JSON for easy viewing
-        return jsonify({
-            'instructor_id': current_user.instructor_id,
-            'data': dashboard_data,
-            'timestamp': datetime.now().isoformat()
-        })
-    
-    except Exception as e:
-        return jsonify({
-            'error': str(e),
-            'trace': traceback.format_exc()
-        }), 500
 
 
 @dashboard_bp.route('/statistics')
@@ -293,13 +224,6 @@ def statistics():
             current_user.instructor_id,
             days=days
         )
-        
-        # DEBUG: Log what we got
-        logger.info(f'Statistics loaded:')
-        logger.info(f'  - Trend points: {len(trend_data.get("labels", []))}')
-        logger.info(f'  - Classes: {len(class_performance)}')
-        logger.info(f'  - Comparison available: {comparison_data is not None}')
-        logger.info(f'  - Peak times available: {peak_times is not None}')
         
         # Ensure safe defaults for all data
         if not trend_data or not trend_data.get('labels'):
@@ -456,167 +380,40 @@ def export_statistics():
         flash('Error exporting statistics', 'error')
         return redirect(url_for('dashboard.statistics'))
 
-@dashboard_bp.route('/quick-start/<class_id>')
-@login_required
-@active_account_required
-@log_activity('quick_start_session')
-def quick_start_session(class_id):
-    """
-    Quick start attendance session from dashboard
-    Redirects to attendance marking interface
-    """
-    try:
-        # Verify class ownership
-        class_obj = Class.query.filter_by(class_id=class_id).first_or_404()
-        
-        # Check if instructor has permission for this class
-        has_permission = db.session.query(ClassSession).filter(
-            ClassSession.class_id == class_id,
-            ClassSession.created_by == current_user.instructor_id
-        ).first() is not None
-        
-        if not has_permission:
-            flash('You do not have permission to start sessions for this class', 'error')
-            return redirect(url_for('dashboard.index'))
-        
-        # Check if there's an ongoing session for this class today
-        today = date.today()
-        existing_session = ClassSession.query\
-            .filter(
-                ClassSession.class_id == class_id,
-                ClassSession.created_by == current_user.instructor_id,
-                ClassSession.date == today.isoformat(),
-                ClassSession.status == 'ongoing'
-            )\
-            .first()
-        
-        if existing_session:
-            flash('Session already in progress', 'info')
-            return redirect(url_for('lecturer_attendance.live_attendance', 
-                                   session_id=existing_session.session_id))
-        
-        # Check if there's a scheduled session
-        scheduled_session = ClassSession.query\
-            .filter(
-                ClassSession.class_id == class_id,
-                ClassSession.created_by == current_user.instructor_id,
-                ClassSession.date == today.isoformat(),
-                ClassSession.status == 'scheduled'
-            )\
-            .first()
-        
-        if scheduled_session:
-            # Start the scheduled session
-            scheduled_session.status = 'ongoing'
-            scheduled_session.updated_at = datetime.now()
-            db.session.commit()
-            
-            # Invalidate cache after session update
-            dashboard_service = DashboardService()
-            dashboard_service.invalidate_cache(current_user.instructor_id)
-            
-            logger.info(f'Started scheduled session {scheduled_session.session_id}')
-            flash('Session started successfully', 'success')
-            return redirect(url_for('lecturer_attendance.live_attendance', 
-                                   session_id=scheduled_session.session_id))
-        
-        # Create new session with default times
-        current_time = datetime.now()
-        new_session = ClassSession(
-            class_id=class_id,
-            date=today.isoformat(),
-            start_time=current_time.strftime('%H:%M'),
-            end_time=(current_time + timedelta(hours=1, minutes=30)).strftime('%H:%M'),
-            status='ongoing',
-            created_by=current_user.instructor_id,
-            created_at=datetime.now(),
-            session_notes='Quick-started from dashboard'
-        )
-        
-        # Get total students for this class
-        total_students = db.session.query(db.func.count(db.func.distinct(Student.student_id)))\
-            .join('courses')\
-            .join(Class, Class.course_code == Student.course)\
-            .filter(Class.class_id == class_id)\
-            .scalar() or 0
-        
-        new_session.total_students = total_students
-        
-        db.session.add(new_session)
-        db.session.commit()
-        
-        # Invalidate cache after creating new session
-        dashboard_service = DashboardService()
-        dashboard_service.invalidate_cache(current_user.instructor_id)
-        
-        logger.info(f'Created new quick-start session {new_session.session_id}')
-        flash('New session started successfully', 'success')
-        return redirect(url_for('lecturer_attendance.live_attendance', 
-                               session_id=new_session.session_id))
-    
-    except Exception as e:
-        db.session.rollback()
-        logger.error(f'Error starting session for class {class_id}: {str(e)}')
-        flash(f'Error starting session. Please try again.', 'error')
-        return redirect(url_for('dashboard.index'))
+# The old quick-start route is retired. It started a session from a GET link,
+# could create sessions (the admin owns the timetable) and skipped the start
+# rule. Sessions are started from the Sessions tab or Today's sessions, through
+# SessionService.start_session (POST, CSRF, today + start window only).
 
 
 @dashboard_bp.route('/session/<int:session_id>/end', methods=['POST'])
 @login_required
 @active_account_required
-@log_activity('end_session')
 def end_session(session_id):
     """
-    Quick end session from dashboard
+    Quick end session from the dashboard.
+
+    Same rules as ending from the live page: SessionService.end_session fills
+    in absentees, applies the late threshold, recomputes the count
+    (Present + Late) and logs the activity in one transaction.
     """
     try:
-        session = ClassSession.query.get_or_404(session_id)
-        
-        # Verify ownership
-        if session.created_by != current_user.instructor_id:
-            return jsonify({
-                'success': False, 
-                'error': 'Unauthorized'
-            }), 403
-        
-        # Check if session is already completed
-        if session.status == 'completed':
-            return jsonify({
-                'success': False,
-                'error': 'Session already completed'
-            }), 400
-        
-        # Update session status
-        session.status = 'completed'
-        session.updated_at = datetime.now()
-        
-        # Update attendance count
-        attendance_count = Attendance.query.filter_by(
+        success, message = SessionService().end_session(
             session_id=session_id,
-            status='Present'
-        ).count()
-        session.attendance_count = attendance_count
-        
-        db.session.commit()
-        
-        # Invalidate cache after ending session
-        dashboard_service = DashboardService()
-        dashboard_service.invalidate_cache(current_user.instructor_id)
-        
+            instructor_id=current_user.instructor_id
+        )
+
+        if not success:
+            return jsonify({'success': False, 'error': message}), 400
+
+        DashboardService().invalidate_cache(current_user.instructor_id)
         logger.info(f'Session {session_id} ended by instructor {current_user.instructor_id}')
-        
-        return jsonify({
-            'success': True,
-            'message': 'Session ended successfully'
-        })
-    
+        return jsonify({'success': True, 'message': message})
+
     except Exception as e:
         db.session.rollback()
         logger.error(f'Error ending session {session_id}: {str(e)}')
-        return jsonify({
-            'success': False, 
-            'error': 'Failed to end session'
-        }), 500
+        return jsonify({'success': False, 'error': 'Failed to end session'}), 500
 
 
 @dashboard_bp.route('/api/chart-data/<chart_type>')
@@ -718,6 +515,20 @@ def low_attendance_alerts():
         return redirect(url_for('dashboard.index'))
 
 
+def _live_notifications_query(user_id):
+    """Instructor notifications that have not expired (UTC, like the model)."""
+    from app.models import Notification
+    return Notification.query.filter_by(
+        user_id=user_id,
+        user_type='instructor'
+    ).filter(
+        db.or_(
+            Notification.expires_at.is_(None),
+            Notification.expires_at > datetime.utcnow()
+        )
+    )
+
+
 @dashboard_bp.route('/notifications')
 @login_required
 @active_account_required
@@ -745,15 +556,12 @@ def notifications():
             })
         
         # Build query
-        notifications_query = Notification.query.filter_by(
-            user_id=current_user.instructor_id,
-            user_type='instructor'
-        ).filter(
-            db.or_(
-                Notification.expires_at.is_(None),
-                Notification.expires_at > datetime.now()
-            )
-        )
+        base_query = _live_notifications_query(current_user.instructor_id)
+        notifications_query = base_query
+        
+        # Counts for the tabs (always for ALL live notifications, not just this page)
+        all_count = base_query.count()
+        unread_total = base_query.filter_by(is_read=0).count()
         
         # Apply filters
         if filter_type == 'unread':
@@ -777,6 +585,9 @@ def notifications():
         return render_template(
             'lecturer/notifications.html',
             notifications=notifications_paginated,
+            filter_type=filter_type,
+            all_count=all_count,
+            unread_total=unread_total,
             current_user=current_user
         )
     
@@ -784,6 +595,49 @@ def notifications():
         logger.error(f'Error loading notifications: {str(e)}', exc_info=True)
         flash('Error loading notifications', 'error')
         return redirect(url_for('dashboard.index'))
+
+
+@dashboard_bp.route('/notifications/summary')
+@login_required
+@active_account_required
+def notifications_summary():
+    """
+    Small JSON feed for the navbar bell and the live-updating notifications page.
+    Returns the unread count, the total count, the newest id and the latest
+    unread items (max 5). Polled by the browser, so it only reads.
+    """
+    from app.models import Notification
+    
+    try:
+        base_query = _live_notifications_query(current_user.instructor_id)
+        unread_query = base_query.filter_by(is_read=0)
+        
+        unread_count = unread_query.count()
+        total_count = base_query.count()
+        newest = base_query.order_by(Notification.id.desc()).first()
+        latest_unread = unread_query.order_by(Notification.created_at.desc()).limit(5).all()
+        
+        return jsonify({
+            'success': True,
+            'unread_count': unread_count,
+            'total_count': total_count,
+            'latest_id': newest.id if newest else 0,
+            'items': [
+                {
+                    'id': n.id,
+                    'title': n.title,
+                    'message': n.message,
+                    'type': n.type,
+                    'priority': n.priority,
+                    'action_url': n.action_url,
+                    'time_ago': n.get_time_ago()
+                }
+                for n in latest_unread
+            ]
+        })
+    except Exception as e:
+        logger.error(f'Error loading notification summary: {str(e)}', exc_info=True)
+        return jsonify({'success': False, 'error': 'Failed to load notifications'}), 500
 
 
 @dashboard_bp.route('/notifications/<int:notification_id>/mark-read', methods=['POST'])
@@ -921,24 +775,26 @@ def welcome():
     Welcome/onboarding page for new instructors
     """
     try:
-        # Check if instructor has any sessions
-        has_sessions = ClassSession.query\
-            .filter_by(created_by=current_user.instructor_id)\
-            .first() is not None
-        
+        # A lecturer's sessions are those of the classes assigned to them.
+        # (created_by is NULL on admin-generated sessions.)
+        has_sessions = db.session.execute(
+            text("""
+                SELECT 1 FROM class_sessions
+                WHERE class_id IN (
+                    SELECT class_id FROM class_instructors
+                    WHERE instructor_id = :instructor_id
+                )
+                LIMIT 1
+            """),
+            {'instructor_id': current_user.instructor_id}
+        ).first() is not None
+
         if has_sessions:
             # Already onboarded, redirect to main dashboard
             return redirect(url_for('dashboard.index'))
-        
+
         # Get instructor's assigned classes
-        instructor_classes = db.session.query(Class)\
-            .join(ClassSession, Class.class_id == ClassSession.class_id)\
-            .filter(
-                ClassSession.created_by == current_user.instructor_id,
-                Class.is_active == 1
-            )\
-            .distinct()\
-            .all()
+        instructor_classes = Class.get_by_instructor(current_user.instructor_id)
         
         return render_template(
             'lecturer/welcome.html',

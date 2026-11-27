@@ -3,20 +3,29 @@ Authentication Routes
 Handles login, logout, profile management, and first-time setup for instructors
 """
 
-from flask import Blueprint, render_template, redirect, url_for, flash, request, session, jsonify
+from flask import Blueprint, render_template, redirect, url_for, flash, request, session
 from flask_login import login_user, logout_user, login_required, current_user
 from urllib.parse import urlparse
+from werkzeug.exceptions import Forbidden
 from werkzeug.security import generate_password_hash
 from app.services.auth_service import AuthService
 from app.models.user import Instructor
 from app.models.activity_log import ActivityLog
 from app.models.class_model import Class
+from datetime import datetime
+from sqlalchemy import text
 from app import db
+from config.constants import UserType
 import logging
 
 # Initialize blueprint
 auth_bp = Blueprint('auth', __name__, url_prefix='/auth')
 logger = logging.getLogger(__name__)
+
+# Endpoints a signed-in administrator may use. Every other endpoint in this blueprint
+# (profile, password change, first-time setup, activity) is written for
+# an Instructor and reads instructor-only attributes, so an administrator gets a 403.
+_ANY_USER_ENDPOINTS = frozenset({'auth.login', 'auth.logout'})
 
 
 @auth_bp.route('/login', methods=['GET', 'POST'])
@@ -100,29 +109,35 @@ def login():
 @login_required
 def logout():
     """
-    Logout route
+    Logout route (instructors and administrators)
     Clears session and logs activity
     """
-    instructor_id = current_user.instructor_id
-    instructor_name = current_user.instructor_name
+    user = current_user._get_current_object()
+    if isinstance(user, Instructor):
+        user_id, user_type, display_name = user.instructor_id, 'instructor', user.instructor_name
+        role_label = 'Instructor'
+    else:
+        # An administrator has a username, not an instructor_id / instructor_name
+        user_id, user_type, display_name = user.username, UserType.ADMIN, user.username
+        role_label = 'Admin'
     
     # Log activity before logout
     try:
         AuthService.log_activity(
-            user_id=instructor_id,
-            user_type='instructor',
+            user_id=user_id,
+            user_type=user_type,
             activity_type='logout',
             description='User logged out'
         )
     except Exception as e:
         logger.error(f"Error logging logout activity: {str(e)}")
     
-    logger.info(f"Instructor {instructor_id} logged out")
+    logger.info(f"{role_label} {user_id} logged out")
     
     logout_user()
     session.clear()
     
-    flash(f'Goodbye, {instructor_name}! You have been logged out.', 'info')
+    flash(f'Goodbye, {display_name}! You have been logged out.', 'info')
     return redirect(url_for('auth.login'))
 
 
@@ -131,7 +146,8 @@ def logout():
 def first_time_setup():
     """
     First-time setup route
-    Forces instructors to change their default password and complete profile
+    Forces instructors to change their default password; the phone number is optional.
+    The email comes from the campus and is not edited here.
     """
     # Redirect if password already changed
     if hasattr(current_user, 'requires_password_change') and not current_user.requires_password_change():
@@ -143,7 +159,6 @@ def first_time_setup():
             current_password = request.form.get('current_password', '').strip()
             new_password = request.form.get('new_password', '').strip()
             confirm_password = request.form.get('confirm_password', '').strip()
-            email = request.form.get('email', '').strip()
             phone = request.form.get('phone', '').strip()
             
             # Validate current password
@@ -183,7 +198,6 @@ def first_time_setup():
             success, message = AuthService.complete_first_time_setup(
                 instructor_id=current_user.instructor_id,
                 new_password=new_password,
-                email=email if email else None,
                 phone=phone if phone else None
             )
             
@@ -210,13 +224,45 @@ def first_time_setup():
     
     return render_template('auth/first_time_setup.html')
 
+def _profile_stats(instructor, assigned_classes):
+    """
+    Numbers for the profile page cards.
+    
+    Sessions are those of the classes the instructor is assigned to (class_instructors),
+    the same rule as session ownership; created_by is not used. Cancelled sessions were
+    never held and are left out of the session counts.
+    """
+    row = db.session.execute(
+        text("""
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN s.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed,
+                   COALESCE(SUM(CASE WHEN substr(s.date, 1, 7) = :month THEN 1 ELSE 0 END), 0) AS this_month
+            FROM class_sessions s
+            WHERE s.status != 'cancelled'
+              AND s.class_id IN (
+                  SELECT class_id FROM class_instructors WHERE instructor_id = :instructor_id
+              )
+        """),
+        {'instructor_id': instructor.instructor_id, 'month': datetime.now().strftime('%Y-%m')}
+    ).mappings().first()
+    
+    created = instructor.created_at
+    return {
+        'total_sessions': row['total'] or 0,
+        'completed_sessions': row['completed'] or 0,
+        'sessions_this_month': row['this_month'] or 0,
+        'total_classes': len(assigned_classes),
+        'member_since': created.strftime('%B %Y') if created else 'Not recorded',
+    }
+
+
 @auth_bp.route('/profile')
 @login_required
 def profile():
     """Display user profile page"""
     try:
         # Get instructor's classes
-        classes = Class.get_by_instructor(current_user.instructor_id)
+        classes = list(Class.get_by_instructor(current_user.instructor_id))
         
         # Get recent activity
         recent_activity = ActivityLog.get_user_activities(
@@ -234,6 +280,8 @@ def profile():
             'auth/profile.html',
             instructor=current_user,
             classes=classes,
+            assigned_classes=classes,
+            stats=_profile_stats(current_user, classes),
             recent_activity=recent_activity,
             login_history=login_history
         )
@@ -246,57 +294,40 @@ def profile():
 @auth_bp.route('/profile/update', methods=['POST'])
 @login_required
 def profile_update():
-    """Update user profile information"""
+    """
+    Update the instructor's own profile.
+    
+    Only the phone number can be changed here. Name and email come from the campus
+    and the faculty is set by the administrator, so those form fields are ignored
+    even if someone posts them.
+    """
     try:
-        # Get form data
-        instructor_name = request.form.get('instructor_name', '').strip()
-        email = request.form.get('email', '').strip()
         phone = request.form.get('phone', '').strip()
-        faculty = request.form.get('faculty', '').strip()
         
-        # Validate unique constraints
-        if email and email != current_user.email:
-            existing = Instructor.get_by_email(email)
-            if existing:
-                flash('Email already in use by another instructor.', 'error')
-                return redirect(url_for('auth.profile'))
+        if not phone:
+            flash('Phone number is required.', 'error')
+            return redirect(url_for('auth.profile'))
         
-        if phone and phone != current_user.phone:
-            existing = Instructor.get_by_phone(phone)
-            if existing:
-                flash('Phone number already in use by another instructor.', 'error')
-                return redirect(url_for('auth.profile'))
-        
-        # Update profile
-        update_data = {}
-        if instructor_name:
-            update_data['instructor_name'] = instructor_name
-        if email:
-            update_data['email'] = email
-        if phone:
-            update_data['phone'] = phone
-        if faculty:
-            update_data['faculty'] = faculty
-        
-        if update_data:
-            success, error = AuthService.update_profile(
-                instructor=current_user,
-                **update_data
-            )
-            
-            if success:
-                # Log activity
-                AuthService.log_activity(
-                    user_id=current_user.instructor_id,
-                    user_type='instructor',
-                    activity_type='profile_update',
-                    description='Updated profile information'
-                )
-                flash('Profile updated successfully!', 'success')
-            else:
-                flash(f'Failed to update profile: {error}', 'error')
-        else:
+        if phone == current_user.phone:
             flash('No changes were made.', 'info')
+            return redirect(url_for('auth.profile'))
+        
+        # The service checks the format and that no other instructor has this number
+        success, error = AuthService.update_profile(
+            instructor=current_user,
+            phone=phone
+        )
+        
+        if success:
+            AuthService.log_activity(
+                user_id=current_user.instructor_id,
+                user_type='instructor',
+                activity_type='profile_update',
+                description='Updated phone number'
+            )
+            flash('Phone number updated successfully!', 'success')
+        else:
+            flash(f'Failed to update phone number: {error}', 'error')
         
         return redirect(url_for('auth.profile'))
         
@@ -330,7 +361,7 @@ def change_password():
         
         # Change password
         success, message = AuthService.change_password(
-            instructor_id=current_user,
+            instructor_id=current_user.instructor_id,
             old_password=current_password,
             new_password=new_password
         )
@@ -385,49 +416,6 @@ def profile_activity():
         return redirect(url_for('auth.profile'))
 
 
-@auth_bp.route('/profile/deactivate', methods=['POST'])
-@login_required
-def deactivate_account():
-    """Deactivate user account (soft delete)"""
-    try:
-        password = request.form.get('password', '')
-        
-        # Verify password
-        if not current_user.check_password(password):
-            return jsonify({
-                'success': False,
-                'message': 'Incorrect password'
-            }), 401
-        
-        # Deactivate account
-        current_user.deactivate()
-        
-        # Log activity
-        AuthService.log_activity(
-            user_id=current_user.instructor_id,
-            user_type='instructor',
-            activity_type='account_deactivation',
-            description='Account deactivated by user'
-        )
-        
-        # Logout
-        logout_user()
-        session.clear()
-        
-        flash('Your account has been deactivated.', 'info')
-        return jsonify({
-            'success': True,
-            'redirect': url_for('auth.login')
-        })
-        
-    except Exception as e:
-        logger.error(f"Error deactivating account: {str(e)}")
-        return jsonify({
-            'success': False,
-            'message': 'An error occurred'
-        }), 500
-
-
 @auth_bp.before_request
 def check_account_status():
     """
@@ -439,6 +427,30 @@ def check_account_status():
         session.clear()
         flash('Your account has been deactivated. Please contact the administrator.', 'error')
         return redirect(url_for('auth.login'))
+
+
+@auth_bp.before_request
+def instructors_only_pages():
+    """
+    Pages in this blueprint other than login and logout belong to instructors.
+    A signed-in user of another type (an administrator) gets a 403 instead of an
+    error inside a view that reads current_user.instructor_id. A visitor who is not
+    signed in passes through: each route's own login check handles them.
+    
+    The 403 is returned here directly rather than with abort(): this blueprint's own
+    403 handler (below) redirects to the lecturer dashboard, which would send an
+    administrator on to a second 403 and leave a stray flash message behind.
+    """
+    if not current_user.is_authenticated:
+        return None
+    if request.endpoint is None or request.endpoint in _ANY_USER_ENDPOINTS:
+        return None
+    if isinstance(current_user._get_current_object(), Instructor):
+        return None
+    
+    logger.warning(f"Non-instructor {current_user.get_id()} tried to open {request.path}")
+    message = 'This page is only accessible to instructors'
+    return render_template('errors/403.html', error=Forbidden(description=message)), 403
 
 
 @auth_bp.errorhandler(401)

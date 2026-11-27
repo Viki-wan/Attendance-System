@@ -203,6 +203,7 @@ class SessionAdminService:
         """), dict(page_params, limit=per_page, offset=(page - 1) * per_page)).mappings().all()
 
         lecturers = self._lecturers_by_class()
+        roster = self._roster_counts(r['class_id'] for r in rows)
         now = _now()
         items = []
         for r in rows:
@@ -225,7 +226,7 @@ class SessionAdminService:
                 'end_time': _hm(r['end_time']),
                 'status': r['status'],
                 'attendance_count': r['attendance_count'] or 0,
-                'total_students': r['total_students'] or 0,
+                'total_students': roster.get(r['class_id'], 0),
                 'lecturers': names,
                 'is_past': bool(start_dt and start_dt < now),
             })
@@ -300,7 +301,7 @@ class SessionAdminService:
             'created_by_name': creator or row['created_by'] or '',
             'created_at': row['created_at'], 'updated_at': row['updated_at'],
             'attendance_count': row['attendance_count'] or 0,
-            'total_students': row['total_students'] or 0,
+            'total_students': self._roster_counts([row['class_id']]).get(row['class_id'], 0),
             'notes': row['session_notes'] or '',
             'lecturers': lecturers,
             'attendance': attendance,
@@ -624,6 +625,22 @@ class SessionAdminService:
     # ==================================================================
     # Internals
     # ==================================================================
+
+    @staticmethod
+    def _roster_counts(class_ids):
+        """
+        {class_id: students in that class}, from the class roster (course + year of
+        study): the same rule the lecturer pages use (Class.student_count). The stored
+        class_sessions.total_students is not used for display: sessions from older
+        generated data carry the whole course across all years there.
+        """
+        from app.models.class_model import Class
+
+        counts = {}
+        for class_id in {c for c in class_ids if c}:
+            class_ = Class.query.get(class_id)
+            counts[class_id] = class_.student_count if class_ else 0
+        return counts
 
     def _get_row(self, session_id):
         """One session joined to its class and course, as a dict (or None)."""

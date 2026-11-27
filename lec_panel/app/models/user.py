@@ -236,15 +236,42 @@ class Instructor(UserMixin, db.Model):
     # Authorization helpers
     def owns_session(self, session_id):
         """
-        Check if instructor owns/teaches a specific session.
+        Check if instructor may work with a specific session.
+        
+        An instructor owns a session when they are assigned to the session's class
+        (class_instructors). This is the same rule as
+        SessionService._instructor_owns_session, which the live Socket.IO path uses.
+        created_by is NOT used: timetable sessions carry the class's primary lecturer
+        there, so it would refuse co-lecturers and still admit a lecturer who has since
+        been removed from the class.
         
         Args:
             session_id (int): Session ID to check
             
         Returns:
-            bool: True if instructor owns the session
+            bool: True if instructor is assigned to the session's class
         """
-        return self.sessions.filter_by(session_id=session_id).first() is not None
+        from sqlalchemy import text
+        from app.models.session import ClassSession
+        
+        try:
+            session_id = int(session_id)
+        except (TypeError, ValueError):
+            return False
+        
+        class_session = ClassSession.query.get(session_id)
+        if class_session is None:
+            return False
+        
+        row = db.session.execute(
+            text("""
+                SELECT 1 FROM class_instructors
+                WHERE instructor_id = :instructor_id
+                AND class_id = :class_id
+            """),
+            {'instructor_id': self.instructor_id, 'class_id': class_session.class_id}
+        ).first()
+        return row is not None
     
     def owns_class(self, class_id):
         """

@@ -12,6 +12,27 @@ from dotenv import load_dotenv
 app = create_app()
 app.app_context().push()
 
+# Register the live-recognition tasks with this worker. Loaded by name: in this module
+# `app` is the Flask instance, so `import app.tasks...` would not work. (They were only
+# registered by chance, through a route module that imports them.)
+import importlib
+_face_processing = importlib.import_module('app.tasks.face_processing')
+
+# Startup self-check: say which face_processing.py this worker loaded and whether its live
+# task accepts what the server sends. A worker started before the file was replaced keeps the
+# old code in memory until it is restarted; these lines make that visible at startup.
+try:
+    import inspect
+    _task_params = inspect.signature(_face_processing.process_frame_task.run).parameters
+    _live_ok = 'collect_events' in _task_params
+    print('[celery_worker] face_processing loaded from %s' % _face_processing.__file__)
+    print('[celery_worker] process_frame_task(%s) -> %s' % (
+        ', '.join(_task_params),
+        'OK (accepts collect_events)' if _live_ok
+        else 'OUTDATED: no collect_events. Replace app/tasks/face_processing.py and restart'))
+except Exception as _exc:  # a diagnostic must never stop the worker
+    print('[celery_worker] startup self-check skipped: %s' % _exc)
+
 # Now configure Celery with the Flask app config
 # This ensures Celery uses Redis from config, not default AMQP
 celery_app.conf.update(

@@ -2,209 +2,261 @@
 
 {% block title %}My Profile{% endblock %}
 
-{% block styles %}
+{% block extra_css %}
 <style>
     .profile-header {
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
         color: white;
-        padding: 40px 0;
-        margin-bottom: 30px;
-        border-radius: 15px;
+        padding: 18px 24px;
+        margin-bottom: 16px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        flex-wrap: wrap;
     }
     
     .profile-avatar {
-        width: 120px;
-        height: 120px;
+        width: 64px;
+        height: 64px;
+        flex: 0 0 64px;
         background: white;
         border-radius: 50%;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-size: 3rem;
+        font-size: 1.6rem;
         font-weight: 700;
         color: #667eea;
-        margin: 0 auto 20px;
-        border: 5px solid rgba(255,255,255,0.3);
+        border: 3px solid rgba(255,255,255,0.35);
+    }
+    
+    .profile-header h2 {
+        font-size: 1.4rem;
+        margin: 0 0 2px;
+    }
+    
+    .profile-header-meta {
+        font-size: 0.9rem;
+        opacity: 0.9;
     }
     
     .stat-card {
         background: white;
         border-radius: 10px;
-        padding: 20px;
+        padding: 12px 10px;
         text-align: center;
         box-shadow: 0 2px 10px rgba(0,0,0,0.08);
-        margin-bottom: 15px;
+        height: 100%;
     }
     
     .stat-value {
-        font-size: 2rem;
+        font-size: 1.5rem;
         font-weight: 700;
         color: #667eea;
+        line-height: 1.2;
+    }
+    
+    .stat-value-sm {
+        font-size: 1.05rem;
+        padding: 4px 0 3px;
     }
     
     .stat-label {
         color: #6c757d;
-        font-size: 0.9rem;
+        font-size: 0.8rem;
     }
     
     .profile-section {
         background: white;
-        border-radius: 15px;
-        padding: 30px;
+        border-radius: 12px;
+        padding: 16px 20px;
         box-shadow: 0 2px 15px rgba(0,0,0,0.08);
-        margin-bottom: 25px;
+        margin-bottom: 16px;
     }
     
     .section-title {
+        font-size: 1.05rem;
         font-weight: 700;
         color: #2d3748;
-        margin-bottom: 20px;
-        padding-bottom: 15px;
+        margin-bottom: 10px;
+        padding-bottom: 10px;
+        border-bottom: 2px solid #e2e8f0;
+    }
+    
+    .section-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+        padding-bottom: 10px;
         border-bottom: 2px solid #e2e8f0;
     }
     
     .info-item {
         display: flex;
         justify-content: space-between;
-        padding: 15px 0;
-        border-bottom: 1px solid #f7fafc;
+        align-items: center;
+        gap: 12px;
+        padding: 9px 0;
+        border-bottom: 1px solid #edf2f7;
     }
     
     .info-label {
         font-weight: 600;
         color: #4a5568;
+        font-size: 0.9rem;
     }
     
     .info-value {
         color: #2d3748;
+        text-align: right;
+        word-break: break-word;
     }
     
     .badge-custom {
-        padding: 8px 15px;
+        padding: 6px 12px;
         border-radius: 20px;
-        font-size: 0.85rem;
+        font-size: 0.8rem;
+    }
+    
+    .class-list {
+        max-height: 300px;
+        overflow-y: auto;
     }
     
     .class-item {
-        padding: 15px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 14px;
         background: #f8f9fa;
-        border-radius: 10px;
-        margin-bottom: 10px;
+        border-radius: 8px;
+        margin-bottom: 8px;
         border-left: 4px solid #667eea;
+    }
+    
+    .class-item:last-child {
+        margin-bottom: 0;
     }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="profile-header">
-    <div class="container text-center">
+<div class="container">
+    <!-- Header -->
+    <div class="profile-header">
         <div class="profile-avatar">
             {{ current_user.instructor_name[0]|upper }}
         </div>
-        <h2 class="fw-bold mb-2">{{ current_user.instructor_name }}</h2>
-        <p class="mb-0">
-            <i class="bi bi-envelope me-2"></i>{{ current_user.email }}
-        </p>
-        <p class="mb-3">
-            <i class="bi bi-phone me-2"></i>{{ current_user.phone }}
-        </p>
-        <span class="badge bg-light text-dark px-3 py-2">
-            <i class="bi bi-building me-1"></i>{{ current_user.faculty or 'Not Set' }}
-        </span>
+        <div>
+            <h2 class="fw-bold">{{ current_user.instructor_name }}</h2>
+            <div class="profile-header-meta">
+                {{ current_user.instructor_id }}
+                <span class="mx-2">|</span>
+                <i class="bi bi-building me-1"></i>{{ current_user.faculty or 'Not Set' }}
+            </div>
+        </div>
     </div>
-</div>
-
-<div class="container">
-    <div class="row">
-        <!-- Statistics Column -->
-        <div class="col-md-4">
+    
+    <!-- Statistics -->
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md">
             <div class="stat-card">
                 <div class="stat-value">{{ stats.total_sessions }}</div>
                 <div class="stat-label">Total Sessions</div>
             </div>
-            
+        </div>
+        <div class="col-6 col-md">
             <div class="stat-card">
                 <div class="stat-value">{{ stats.completed_sessions }}</div>
                 <div class="stat-label">Completed Sessions</div>
             </div>
-            
+        </div>
+        <div class="col-6 col-md">
             <div class="stat-card">
                 <div class="stat-value">{{ stats.sessions_this_month }}</div>
                 <div class="stat-label">Sessions This Month</div>
             </div>
-            
+        </div>
+        <div class="col-6 col-md">
             <div class="stat-card">
                 <div class="stat-value">{{ stats.total_classes }}</div>
                 <div class="stat-label">Assigned Classes</div>
             </div>
-            
+        </div>
+        <div class="col-12 col-md">
             <div class="stat-card">
-                <div class="stat-label mb-2">Member Since</div>
-                <div class="stat-value" style="font-size: 1.2rem;">{{ stats.member_since }}</div>
-            </div>
-            
-            <div class="card mt-3">
-                <div class="card-body text-center">
-                    <h6 class="fw-bold mb-3">Quick Actions</h6>
-                    <a href="{{ url_for('preferences.index') }}" class="btn btn-outline-primary btn-sm w-100 mb-2">
-                        <i class="bi bi-gear me-2"></i>Preferences
-                    </a>
-                    <a href="{{ url_for('auth.profile_activity') }}" class="btn btn-outline-secondary btn-sm w-100 mb-2">
-                        <i class="bi bi-clock-history me-2"></i>Activity Log
-                    </a>
-                    <a href="{{ url_for('dashboard.statistics') }}" class="btn btn-outline-info btn-sm w-100">
-                        <i class="bi bi-bar-chart me-2"></i>My Statistics
-                    </a>
-                </div>
+                <div class="stat-value stat-value-sm">{{ stats.member_since }}</div>
+                <div class="stat-label">Member Since</div>
             </div>
         </div>
-        
-        <!-- Profile Details Column -->
-        <div class="col-md-8">
+    </div>
+    
+    <div class="row">
+        <!-- Main column -->
+        <div class="col-lg-8">
             <!-- Personal Information -->
             <div class="profile-section">
-                <div class="d-flex justify-content-between align-items-center mb-3">
-                    <h4 class="section-title mb-0">Personal Information</h4>
+                <div class="section-head">
+                    <h4 class="section-title mb-0 border-0 pb-0">Personal Information</h4>
                     <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#editProfileModal">
-                        <i class="bi bi-pencil me-2"></i>Edit
+                        <i class="bi bi-pencil me-2"></i>Edit Phone
                     </button>
                 </div>
                 
-                <div class="info-item">
-                    <span class="info-label">Instructor ID</span>
-                    <span class="info-value">{{ current_user.instructor_id }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Full Name</span>
-                    <span class="info-value">{{ current_user.instructor_name }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Email</span>
-                    <span class="info-value">{{ current_user.email }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Phone</span>
-                    <span class="info-value">{{ current_user.phone }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Faculty</span>
-                    <span class="info-value">{{ current_user.faculty or 'Not Set' }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Account Status</span>
-                    <span class="info-value">
-                        {% if current_user.is_active %}
-                        <span class="badge bg-success">Active</span>
-                        {% else %}
-                        <span class="badge bg-danger">Inactive</span>
-                        {% endif %}
-                    </span>
-                </div>
-                <div class="info-item" style="border-bottom: none;">
-                    <span class="info-label">Last Login</span>
-                    <span class="info-value">
-                        {{ current_user.last_login.strftime('%B %d, %Y at %I:%M %p') if current_user.last_login else 'Never' }}
-                    </span>
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Instructor ID</span>
+                            <span class="info-value">{{ current_user.instructor_id }}</span>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Full Name</span>
+                            <span class="info-value">{{ current_user.instructor_name }}</span>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Email</span>
+                            <span class="info-value">{{ current_user.email }}</span>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Phone</span>
+                            <span class="info-value">{{ current_user.phone }}</span>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Faculty</span>
+                            <span class="info-value">{{ current_user.faculty or 'Not Set' }}</span>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Account Status</span>
+                            <span class="info-value">
+                                {% if current_user.is_active %}
+                                <span class="badge bg-success">Active</span>
+                                {% else %}
+                                <span class="badge bg-danger">Inactive</span>
+                                {% endif %}
+                            </span>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="info-item">
+                            <span class="info-label">Last Login</span>
+                            <span class="info-value">
+                                {{ current_user.last_login|local_datetime if current_user.last_login else 'Never' }}
+                            </span>
+                        </div>
+                    </div>
                 </div>
             </div>
             
@@ -213,31 +265,48 @@
                 <h4 class="section-title">Assigned Classes ({{ assigned_classes|length }})</h4>
                 
                 {% if assigned_classes %}
+                <div class="class-list">
                     {% for class in assigned_classes %}
                     <div class="class-item">
-                        <div class="d-flex justify-content-between align-items-start">
-                            <div>
-                                <h6 class="fw-bold mb-1">{{ class.class_name }}</h6>
-                                <small class="text-muted">
-                                    <i class="bi bi-book me-1"></i>{{ class.course_code }}
-                                    <span class="mx-2">|</span>
-                                    <i class="bi bi-calendar me-1"></i>Year {{ class.year }}, Semester {{ class.semester }}
-                                </small>
-                            </div>
-                            {% if class.is_active %}
-                            <span class="badge bg-success">Active</span>
-                            {% else %}
-                            <span class="badge bg-secondary">Inactive</span>
-                            {% endif %}
+                        <div>
+                            <div class="fw-bold">{{ class.class_name }}</div>
+                            <small class="text-muted">
+                                <i class="bi bi-book me-1"></i>{{ class.course_code }}
+                                <span class="mx-2">|</span>
+                                <i class="bi bi-calendar me-1"></i>Year {{ class.year }}, Semester {{ class.semester }}
+                            </small>
                         </div>
+                        {% if class.is_active %}
+                        <span class="badge bg-success">Active</span>
+                        {% else %}
+                        <span class="badge bg-secondary">Inactive</span>
+                        {% endif %}
                     </div>
                     {% endfor %}
+                </div>
                 {% else %}
-                    <div class="text-center text-muted py-4">
-                        <i class="bi bi-inbox" style="font-size: 3rem;"></i>
-                        <p class="mt-3">No classes assigned yet</p>
+                    <div class="text-center text-muted py-3">
+                        <i class="bi bi-inbox" style="font-size: 2rem;"></i>
+                        <p class="mt-2 mb-0">No classes assigned yet</p>
                     </div>
                 {% endif %}
+            </div>
+        </div>
+        
+        <!-- Side column -->
+        <div class="col-lg-4">
+            <!-- Quick Actions -->
+            <div class="profile-section">
+                <h4 class="section-title">Quick Actions</h4>
+                <a href="{{ url_for('preferences.index') }}" class="btn btn-outline-primary btn-sm w-100 mb-2">
+                    <i class="bi bi-gear me-2"></i>Preferences
+                </a>
+                <a href="{{ url_for('auth.profile_activity') }}" class="btn btn-outline-secondary btn-sm w-100 mb-2">
+                    <i class="bi bi-clock-history me-2"></i>Activity Log
+                </a>
+                <a href="{{ url_for('dashboard.statistics') }}" class="btn btn-outline-info btn-sm w-100">
+                    <i class="bi bi-bar-chart me-2"></i>My Statistics
+                </a>
             </div>
             
             <!-- Security Settings -->
@@ -251,27 +320,11 @@
                     </button>
                 </div>
                 
-                <div class="info-item" style="border-bottom: none;">
+                <div class="info-item">
                     <span class="info-label">Two-Factor Authentication</span>
                     <span class="badge badge-custom bg-warning text-dark">
                         <i class="bi bi-clock me-1"></i>Coming Soon
                     </span>
-                </div>
-            </div>
-            
-            <!-- Danger Zone -->
-            <div class="profile-section border-danger">
-                <h4 class="section-title text-danger">Danger Zone</h4>
-                <div class="alert alert-danger">
-                    <h6 class="fw-bold mb-2">
-                        <i class="bi bi-exclamation-triangle me-2"></i>Delete Account
-                    </h6>
-                    <p class="mb-3 small">
-                        Once you delete your account, there is no going back. All your sessions, attendance records, and reports will be permanently removed.
-                    </p>
-                    <button class="btn btn-danger btn-sm" data-bs-toggle="modal" data-bs-target="#deleteAccountModal">
-                        <i class="bi bi-trash me-2"></i>Delete My Account
-                    </button>
                 </div>
             </div>
         </div>
@@ -283,31 +336,20 @@
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title">Edit Profile</h5>
+                <h5 class="modal-title">Update Phone Number</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <form method="POST">
-                <input type="hidden" name="action" value="update_profile">
+            <form method="POST" action="{{ url_for('auth.profile_update') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="modal-body">
-                    <div class="mb-3">
-                        <label class="form-label">Instructor Name</label>
-                        <input type="text" class="form-control" name="instructor_name" 
-                               value="{{ current_user.instructor_name }}" required>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label">Email</label>
-                        <input type="email" class="form-control" name="email" 
-                               value="{{ current_user.email }}" required>
-                    </div>
+                    <p class="text-muted small">
+                        Your name, email and faculty are managed by the administrator.
+                        Contact them if any of these need to change.
+                    </p>
                     <div class="mb-3">
                         <label class="form-label">Phone</label>
                         <input type="tel" class="form-control" name="phone" 
                                value="{{ current_user.phone }}" required>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label">Faculty</label>
-                        <input type="text" class="form-control" name="faculty" 
-                               value="{{ current_user.faculty or '' }}">
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -327,8 +369,8 @@
                 <h5 class="modal-title">Change Password</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <form method="POST">
-                <input type="hidden" name="action" value="change_password">
+            <form method="POST" action="{{ url_for('auth.change_password') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="modal-body">
                     <div class="mb-3">
                         <label class="form-label">Current Password</label>
@@ -354,33 +396,4 @@
     </div>
 </div>
 
-<!-- Delete Account Modal -->
-<div class="modal fade" id="deleteAccountModal" tabindex="-1">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <div class="modal-header bg-danger text-white">
-                <h5 class="modal-title">
-                    <i class="bi bi-exclamation-triangle me-2"></i>Delete Account
-                </h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-            </div>
-            <form method="POST" action="{{ url_for('auth.delete_account') }}">
-                <div class="modal-body">
-                    <div class="alert alert-warning">
-                        <strong>Warning!</strong> This action cannot be undone.
-                    </div>
-                    <p>Please enter your password to confirm account deletion:</p>
-                    <div class="mb-3">
-                        <label class="form-label">Password</label>
-                        <input type="password" class="form-control" name="password" required>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-danger">Delete My Account</button>
-                </div>
-            </form>
-        </div>
-    </div>
-</div>
 {% endblock %}

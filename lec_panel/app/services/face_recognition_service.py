@@ -8,6 +8,7 @@ from PIL import Image, ImageOps, ImageEnhance
 import os
 import sys
 import io
+import time
 import cv2
 import numpy as np
 from datetime import datetime
@@ -62,6 +63,9 @@ class FaceRecognitionService:
         self.student_ids = []
         self.encoding_cache = {}
         self.last_cache_update = None
+        # Per-step timing of the last process_frame call: name -> (wall seconds, CPU seconds)
+        self.last_timing = {}
+        self._lap_wall = self._lap_cpu = 0.0
         
         # Face recognition settings
         self.threshold = float(self.settings.get('face_recognition_sensitivity', 50)) / 100
@@ -93,180 +97,161 @@ class FaceRecognitionService:
         print(f"📁 Registration photos -> {self.student_photos_dir.resolve()}")
         print(f"📁 Registration encodings -> {self.old_encodings_dir.resolve()}")
     
+    def _timing_start(self):
+        """Begin timing process_frame (see last_timing)"""
+        self.last_timing = {}
+        self._lap_wall = time.perf_counter()
+        self._lap_cpu = time.process_time()
+
+    def _timing_lap(self, name):
+        """
+        Record the time since the previous lap under `name` as (wall, CPU) seconds.
+        CPU time is this process's own, all threads together. CPU well below wall means the
+        process was waiting or was not given the processor; CPU about equal to wall means
+        the step itself is the cost.
+        """
+        wall = time.perf_counter()
+        cpu = time.process_time()
+        self.last_timing[name] = (wall - self._lap_wall, cpu - self._lap_cpu)
+        self._lap_wall, self._lap_cpu = wall, cpu
+
+    @staticmethod
+    def _first_valid_encoding(data):
+        """
+        First usable 128-d encoding in whatever a pickle or database blob holds: one
+        encoding, a list of them (PyQt registration stores 5 augmented ones) or a 2-D array.
+        Returns None if there is none.
+        """
+        try:
+            if isinstance(data, np.ndarray):
+                data = [data] if data.ndim == 1 else list(data)
+            if isinstance(data, (list, tuple)):
+                for item in data:
+                    arr = np.asarray(item, dtype=np.float64)
+                    if arr.shape == (128,):
+                        return arr
+        except Exception:
+            pass
+        return None
+
     def load_known_faces(self, class_id: str = None) -> Tuple[List, List]:
         """
-        Load face encodings for all students or specific class
-        
+        Load face encodings for the students of a class (or all active students)
+
+        A class's students are Class.students: its course AND its year of study. (The
+        previous rule, "everyone enrolled in the course", also loaded other years, so a
+        student of another year could be recognised and marked in this class.)
+
         Args:
             class_id: Optional class ID to filter students
-            
+
         Returns:
-            Tuple of (face_encodings, student_ids)
+            Tuple of (face_encodings, student_ids) - one encoding per student
         """
         print(f"🔄 Loading face encodings for class: {class_id or 'ALL'}")
-        print(f"📁 Checking encoding directories:")
-        print(f"   - Old format: {self.old_encodings_dir}")
-        print(f"   - Alternative: {self.alt_encodings_dir}")
-        print(f"   - New format: {self.encodings_dir}")
-        
+
         known_faces = []
         student_ids = []
-        
+
         # Query students based on class_id
         if class_id:
-            # Get students enrolled in courses for this class
             from app.models.class_model import Class
-            from app.models.course import StudentCourse
             class_ = Class.query.get(class_id)
             if not class_:
                 print(f"⚠️ Class {class_id} not found")
                 return [], []
-            
-            # Get course code for this class
-            course_code = class_.course_code
-            
-            # Get students enrolled in this course (using StudentCourse junction table)
-            students = Student.query.join(StudentCourse).filter(
-                StudentCourse.course_code == course_code,
-                Student.is_active == True,
-                StudentCourse.status == 'Active'
-            ).all()
+
+            students = class_.students
+            if hasattr(students, 'all'):
+                students = students.all()
+            students = [s for s in students if getattr(s, 'is_active', True)]
             print(f"📊 Found {len(students)} students in class {class_id}")
         else:
             students = Student.query.filter_by(is_active=True).all()
             print(f"📊 Found {len(students)} active students")
-        
-        # Load face encodings
+
         loaded_count = 0
-        students_without_encodings = []  # Track students without encodings
+        students_without_encodings = []
         for student in students:
-            encoding_loaded = False
+            encoding = None
             sanitized_id = student.student_id.replace('/', '_')
-            
-            # Try multiple encoding file locations and formats
+
+            # Pickle files: old PyQt names first, then the new names
             encoding_paths = [
-                # Old format locations (student_S11_10067_25_encodings.pkl) - CHECK THIS FIRST
                 self.old_encodings_dir / f"student_{sanitized_id}_encodings.pkl",
                 self.alt_encodings_dir / f"student_{sanitized_id}_encodings.pkl",
-                # New format locations
                 self.encodings_dir / f"{sanitized_id}.pkl",
                 self.alt_encodings_dir / f"{sanitized_id}.pkl",
             ]
-            
-            # Try to load from pickle files
             for encoding_path in encoding_paths:
-                if encoding_path.exists():
-                    try:
-                        with open(encoding_path, 'rb') as f:
-                            encoding_data = pickle.load(f)
-                        
-                        # Handle both single encoding and list of encodings (old format)
-                        if isinstance(encoding_data, list) and len(encoding_data) > 0:
-                            # Old format: list of encodings - use the first one
-                            encoding = encoding_data[0]
-                            print(f"✅ Loaded encoding for {student.student_id} from {encoding_path.name} (list format, using first)")
-                        elif isinstance(encoding_data, np.ndarray):
-                            # New format: single encoding array
-                            encoding = encoding_data
-                            print(f"✅ Loaded encoding for {student.student_id} from {encoding_path.name}")
-                        else:
-                            print(f"⚠️ Unknown encoding format for {student.student_id} in {encoding_path.name}")
-                            continue
-                        
-                        known_faces.append(encoding)
-                        student_ids.append(student.student_id)
-                        encoding_loaded = True
-                        loaded_count += 1
-                        break
-                    except Exception as e:
-                        print(f"⚠️ Error loading encoding from {encoding_path} for {student.student_id}: {e}")
-                        continue
-            
-            if encoding_loaded:
-                continue
-            
-            # If no pickle file, try to load from database BLOB
-            if student.face_encoding:
+                if not encoding_path.exists():
+                    continue
                 try:
-                    encoding = np.frombuffer(student.face_encoding, dtype=np.float64)
-                    if encoding.shape[0] == 128:  # Valid face encoding size
-                        known_faces.append(encoding)
-                        student_ids.append(student.student_id)
-                        loaded_count += 1
-                        print(f"✅ Loaded encoding for {student.student_id} from database")
-                        encoding_loaded = True
-                        
-                        # Save to pickle for faster loading next time
-                        encoding_path = self.encodings_dir / f"{sanitized_id}.pkl"
-                        try:
-                            with open(encoding_path, 'wb') as f:
-                                pickle.dump(encoding, f)
-                        except:
-                            pass  # Ignore save errors
-                    else:
-                        print(f"⚠️ Invalid encoding size for {student.student_id}: {encoding.shape}")
+                    with open(encoding_path, 'rb') as f:
+                        encoding = self._first_valid_encoding(pickle.load(f))
                 except Exception as e:
-                    print(f"⚠️ Error decoding face from database for {student.student_id}: {e}")
-            
-            if encoding_loaded:
-                continue
-            
-            # If no encoding, try to extract from image
-            if student.face_only_path and os.path.exists(student.face_only_path):
+                    print(f"⚠️ Error loading encoding from {encoding_path} for {student.student_id}: {e}")
+                    continue
+                if encoding is not None:
+                    break
+                print(f"⚠️ Unknown encoding format for {student.student_id} in {encoding_path.name}")
+
+            # Database blob: one raw float64 encoding (Flask registration) or a pickled
+            # list (PyQt registration); _decode_stored_encodings reads both
+            if encoding is None and student.face_encoding:
+                decoded = self._decode_stored_encodings(student.face_encoding)
+                if decoded:
+                    encoding = decoded[0]
+                    try:
+                        with open(self.encodings_dir / f"{sanitized_id}.pkl", 'wb') as f:
+                            pickle.dump(encoding, f)
+                    except Exception:
+                        pass  # the pickle is only a speed-up
+                else:
+                    print(f"⚠️ Could not decode the stored encoding of {student.student_id}")
+
+            # Last resort: compute it from the cropped face image
+            if encoding is None and student.face_only_path and os.path.exists(student.face_only_path):
                 try:
                     encoding = self.extract_face_encoding(student.face_only_path)
                     if encoding is not None:
-                        known_faces.append(encoding)
-                        student_ids.append(student.student_id)
-                        loaded_count += 1
-                        print(f"✅ Extracted encoding for {student.student_id} from image")
-                        encoding_loaded = True
-                        
-                        # Save to database and pickle
                         student.face_encoding = encoding.tobytes()
                         db.session.commit()
-                        
-                        encoding_path = self.encodings_dir / f"{sanitized_id}.pkl"
-                        with open(encoding_path, 'wb') as f:
+                        with open(self.encodings_dir / f"{sanitized_id}.pkl", 'wb') as f:
                             pickle.dump(encoding, f)
                 except Exception as e:
                     print(f"⚠️ Error extracting face for {student.student_id}: {e}")
-            
-            # Track students without encodings for reporting (only if all methods failed)
-            if not encoding_loaded:
+
+            if encoding is not None:
+                known_faces.append(encoding)
+                student_ids.append(student.student_id)
+                loaded_count += 1
+            else:
                 students_without_encodings.append({
                     'student_id': student.student_id,
-                    'sanitized_id': sanitized_id,
                     'expected_filename': f"student_{sanitized_id}_encodings.pkl"
                 })
-        
+
         print(f"✅ Loaded {len(known_faces)} face encodings for class: {class_id or 'ALL'}")
-        
+
         if len(known_faces) == 0:
             print(f"❌ ERROR: No face encodings found for class {class_id or 'ALL'}!")
-            print(f"   Checked directories:")
-            print(f"   - {self.old_encodings_dir} (exists: {self.old_encodings_dir.exists()})")
-            print(f"   - {self.alt_encodings_dir} (exists: {self.alt_encodings_dir.exists()})")
-            print(f"   - {self.encodings_dir} (exists: {self.encodings_dir.exists()})")
-            print(f"   - Database (face_encoding column)")
-        
+            print(f"   Checked: {self.old_encodings_dir}, {self.alt_encodings_dir}, "
+                  f"{self.encodings_dir} and the database (face_encoding column)")
+
         if students_without_encodings:
             print(f"⚠️ {len(students_without_encodings)} students without encodings found")
-            if len(students_without_encodings) <= 5:
-                for s in students_without_encodings[:5]:
-                    print(f"   - {s['student_id']} (expected file: {s['expected_filename']})")
-            else:
-                print(f"   Showing first 5 of {len(students_without_encodings)} students:")
-                for s in students_without_encodings[:5]:
-                    print(f"   - {s['student_id']} (expected file: {s['expected_filename']})")
+            for s in students_without_encodings[:5]:
+                print(f"   - {s['student_id']} (expected file: {s['expected_filename']})")
+            if len(students_without_encodings) > 5:
                 print(f"   ... and {len(students_without_encodings) - 5} more")
-        
+
         self.known_faces = known_faces
         self.student_ids = student_ids
         self.last_cache_update = datetime.now()
-        
+
         return known_faces, student_ids
-    
+
     def extract_face_encoding(self, image_path: str) -> Optional[np.ndarray]:
         """
         Extract face encoding from image file
@@ -709,6 +694,7 @@ class FaceRecognitionService:
             sensitivity = self.threshold
         
         results = []
+        self._timing_start()
         
         # Convert BGR to RGB
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -716,6 +702,7 @@ class FaceRecognitionService:
         # Check lighting conditions
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         avg_brightness = gray.mean()
+        self._timing_lap('prepare')
         
         if avg_brightness < 20:
             return [{
@@ -727,8 +714,12 @@ class FaceRecognitionService:
         face_locations = face_recognition.face_locations(
             rgb_frame, 
             model=self.model,
-            number_of_times_to_upsample=1
+            # 0 = no upsampling. Upsampling once makes the detector work on 4x the pixels
+            # (the slowest step) and only finds faces smaller than the HOG detector's
+            # 80 px minimum; faces under min_face_size (100 px) are rejected anyway.
+            number_of_times_to_upsample=0
         )
+        self._timing_lap('detect')
         
         if not face_locations:
             return []
@@ -743,6 +734,7 @@ class FaceRecognitionService:
             face_locations,
             model="large"
         )
+        self._timing_lap('encode')
         
         # Process each detected face
         for face_encoding, face_location in zip(face_encodings, face_locations):
@@ -777,6 +769,7 @@ class FaceRecognitionService:
                 'brightness': avg_brightness,
                 'timestamp': datetime.now().isoformat()
             })
+        self._timing_lap('match')
         
         return results
 

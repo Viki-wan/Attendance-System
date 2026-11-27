@@ -386,23 +386,6 @@
                         <span class="optional-badge">OPTIONAL</span>
                     </h6>
 
-                    <!-- Email -->
-                    <div class="mb-3">
-                        <label for="email" class="form-label">
-                            <i class="bi bi-envelope"></i> Email Address
-                            <span class="optional-badge">Optional</span>
-                        </label>
-                        <input type="email" 
-                               class="form-control" 
-                               id="email" 
-                               name="email"
-                               value="{{ current_user.email or '' }}"
-                               placeholder="your.email@example.com">
-                        <small class="form-text">
-                            Used for notifications and password recovery
-                        </small>
-                    </div>
-
                     <!-- Phone -->
                     <div class="mb-3">
                         <label for="phone" class="form-label">
@@ -520,7 +503,6 @@
             const currentPassword = document.getElementById('current_password').value.trim();
             const newPass = newPassword.value.trim();
             const confirmPass = confirmPassword.value.trim();
-            const email = document.getElementById('email').value.trim();
             const phone = document.getElementById('phone').value.trim();
 
             let errors = [];
@@ -542,11 +524,6 @@
 
             if (newPass !== confirmPass) {
                 errors.push('Passwords do not match');
-            }
-
-            // Validate email if provided
-            if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-                errors.push('Invalid email format');
             }
 
             // Validate phone if provided

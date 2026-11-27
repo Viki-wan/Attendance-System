@@ -3,8 +3,34 @@ Custom Jinja2 Template Filters for DateTime Handling
 Add this to your app/__init__.py or create a separate utils/template_filters.py file
 """
 
-from datetime import datetime, date, time
+from datetime import datetime, date, time, timedelta, timezone
 from flask import Flask
+import logging
+
+logger = logging.getLogger(__name__)
+
+# Timestamps are stored as naive UTC (datetime.utcnow()). Pages show them in this zone
+# unless the app config sets DISPLAY_TIMEZONE.
+DEFAULT_DISPLAY_TIMEZONE = 'Africa/Nairobi'
+
+
+def _load_display_timezone(name):
+    """
+    Return a tzinfo for the zone name. Needs the system tz database, which Windows
+    does not have: there `pip install tzdata` supplies it. If the zone cannot be loaded,
+    Nairobi falls back to a fixed UTC+3 (Kenya has no daylight saving) and any other
+    zone falls back to UTC, with a warning in the log.
+    """
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception as exc:
+        if name == DEFAULT_DISPLAY_TIMEZONE:
+            logger.warning('Time zone %s not available (%s); using fixed UTC+3. '
+                           'Run: pip install tzdata', name, exc)
+            return timezone(timedelta(hours=3), 'EAT')
+        logger.warning('Time zone %s not available (%s); showing UTC', name, exc)
+        return timezone.utc
 
 
 def register_template_filters(app: Flask):
@@ -105,6 +131,41 @@ def register_template_filters(app: Flask):
         
         if isinstance(value, datetime):
             return value.strftime(format)
+        
+        return str(value)
+    
+    
+    display_tz = _load_display_timezone(
+        app.config.get('DISPLAY_TIMEZONE') or DEFAULT_DISPLAY_TIMEZONE
+    )
+    
+    @app.template_filter('local_datetime')
+    def local_datetime(value, format='%B %d, %Y at %I:%M %p'):
+        """
+        Show a stored UTC timestamp in the local time zone.
+        
+        Args:
+            value: datetime (naive values are taken as UTC, as the database stores them)
+                   or string
+            format: strftime format string
+            
+        Returns:
+            Formatted local time, or 'N/A' if None
+            
+        Usage in templates:
+            {{ current_user.last_login|local_datetime }}
+            {{ activity.timestamp|local_datetime('%Y-%m-%d %H:%M:%S') }}
+        """
+        if value is None:
+            return 'N/A'
+        
+        if isinstance(value, str):
+            return value
+        
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return value.astimezone(display_tz).strftime(format)
         
         return str(value)
     

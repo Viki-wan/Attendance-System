@@ -17,9 +17,9 @@
             {% endif %}
         </div>
         <div class="col-md-4 text-end">
-            <!-- Removed manual create button - sessions only from timetable -->
-            <a href="{{ url_for('lecturer_sessions.bulk_create_sessions') }}" class="btn btn-primary">
-                <i class="bi bi-calendar-plus"></i> Generate Sessions from Timetable
+            <!-- Sessions are created by the administrator from the campus timetable -->
+            <a href="/lecturer/timetable/" class="btn btn-outline-primary">
+                <i class="bi bi-calendar-week"></i> My Timetable
             </a>
         </div>
     </div>
@@ -29,7 +29,7 @@
     <div class="alert alert-warning alert-dismissible fade show" role="alert">
         <i class="bi bi-exclamation-triangle"></i>
         <strong>Holiday Period:</strong> You are currently in the holiday period (May-August). 
-        Sessions can only be generated for active semester periods (Semester 1: Sep-Dec, Semester 2: Jan-Apr).
+        No classes are held in the holiday period. Sessions resume when the next semester starts (Semester 1: Sep-Dec, Semester 2: Jan-Apr).
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
     </div>
     {% endif %}
@@ -190,7 +190,7 @@
                             <td>
                                 {% if session.status in ['completed', 'ongoing'] %}
                                 <div class="progress" style="height: 20px;">
-                                    {% set percentage = (session.attendance_count / session.total_students * 100) if session.total_students > 0 else 0 %}
+                                    {% set percentage = (session.view_present / session.view_expected * 100) if session.view_expected > 0 else 0 %}
                                     <div class="progress-bar 
                                         {% if percentage >= 80 %}bg-success
                                         {% elif percentage >= 60 %}bg-warning
@@ -200,11 +200,11 @@
                                          aria-valuenow="{{ percentage }}" 
                                          aria-valuemin="0" 
                                          aria-valuemax="100">
-                                        {{ session.attendance_count }}/{{ session.total_students }}
+                                        {{ session.view_present }}/{{ session.view_expected }}
                                     </div>
                                 </div>
                                 {% else %}
-                                <span class="text-muted">{{ session.total_students }} expected</span>
+                                <span class="text-muted">{{ session.view_expected }} expected</span>
                                 {% endif %}
                             </td>
                             <td>
@@ -216,12 +216,21 @@
                                     </a>
                                     
                                     {% if session.status == 'scheduled' %}
-                                    <button type="button" 
-                                            class="btn btn-sm btn-outline-success start-session-btn"
-                                            data-session-id="{{ session.session_id }}"
-                                            title="Start Session">
-                                        <i class="bi bi-play-fill"></i>
-                                    </button>
+                                        {% if session.view_startable %}
+                                        <button type="button" 
+                                                class="btn btn-sm btn-outline-success start-session-btn"
+                                                data-session-id="{{ session.session_id }}"
+                                                title="Start Session">
+                                            <i class="bi bi-play-fill"></i>
+                                        </button>
+                                        {% elif session.view_is_today %}
+                                        <button type="button" 
+                                                class="btn btn-sm btn-outline-secondary" 
+                                                disabled
+                                                title="{{ session.view_start_hint }}">
+                                            <i class="bi bi-play-fill"></i>
+                                        </button>
+                                        {% endif %}
                                     {% endif %}
                                     
                                     {% if session.status == 'ongoing' %}
@@ -235,7 +244,7 @@
                                     {% if session.status in ['scheduled'] %}
                                     <a href="{{ url_for('lecturer_sessions.dismiss_session', session_id=session.session_id) }}" 
                                        class="btn btn-sm btn-outline-warning"
-                                       title="Dismiss/Reschedule">
+                                       title="Dismiss session">
                                         <i class="bi bi-calendar-x"></i>
                                     </a>
                                     {% endif %}
@@ -288,8 +297,9 @@
             <div class="text-center py-5">
                 <i class="bi bi-calendar-x fs-1 text-muted"></i>
                 <p class="mt-3 text-muted">No sessions found for current semester</p>
-                <a href="{{ url_for('lecturer_sessions.bulk_create_sessions') }}" class="btn btn-primary">
-                    <i class="bi bi-calendar-plus"></i> Generate Sessions from Timetable
+                <p class="text-muted small mb-3">Sessions are created by the administrator from the campus timetable.</p>
+                <a href="/lecturer/timetable/" class="btn btn-outline-primary">
+                    <i class="bi bi-calendar-week"></i> View My Timetable
                 </a>
             </div>
             {% endif %}
@@ -311,6 +321,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                 <form id="start-session-form" method="POST" style="display: inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="btn btn-success">Start Session</button>
                 </form>
             </div>

@@ -173,18 +173,59 @@ def initialize_extensions(app):
             'engineio_logger': False  # was app.config.get('DEBUG', False)
         }
         
-        # Only add message_queue if NOT using threading mode
-        if async_mode != 'threading':
-            message_queue = app.config.get('SOCKETIO_MESSAGE_QUEUE')
-            if message_queue:
-                socketio_config['message_queue'] = message_queue
+        # The message queue is applied in EVERY async mode, threading included.
+        # Live recognition runs in the Celery worker, which is a separate process: its
+        # results (face_detection_overlay, attendance_marked, session_progress, ...) are sent
+        # with socketio.emit() and only reach the browsers connected to this server when both
+        # processes share a message queue. Without it the worker's emits go nowhere.
+        # In threading mode the queue is the Celery broker's Redis (127.0.0.1, known to work
+        # here); otherwise SOCKETIO_MESSAGE_QUEUE.
+        message_queue = app.config.get('SOCKETIO_MESSAGE_QUEUE')
+        if async_mode == 'threading':
+            message_queue = app.config.get('CELERY_BROKER_URL') or message_queue
+        if message_queue:
+            socketio_config['message_queue'] = message_queue
+            # The Celery worker publishes its results through this same queue (see
+            # _WorkerEmitter in app/tasks/face_processing.py)
+            app.config['SOCKETIO_QUEUE_URL'] = message_queue
+        
+        # Register the live-recognition handlers BEFORE init_app, so that every init_app
+        # (one per create_app call) applies them to its server. Nothing imported this module
+        # before, so no handler was ever registered.
+        _load_socket_events(app)
         
         socketio.init_app(app, **socketio_config)
-        app.logger.info(f'✓ SocketIO initialized with {async_mode} mode')
+        queue_info = 'with message queue' if message_queue else 'WITHOUT message queue'
+        app.logger.info(f'✓ SocketIO initialized with {async_mode} mode, {queue_info}')
+        
+        try:
+            handler_count = len(socketio.server.handlers.get('/', {}))
+        except Exception:
+            handler_count = 0
+        if handler_count:
+            app.logger.info(f'✓ Socket.IO handlers registered: {handler_count}')
+        else:
+            app.logger.error('✗ NO Socket.IO handlers registered: live recognition cannot work')
     
     # Celery (for background tasks)
     if app.config.get('ENABLE_CELERY', False):
         configure_celery(app)
+
+def _load_socket_events(app):
+    """
+    Import app/socket_io_events.py, whose @socketio.on handlers are the live-recognition
+    protocol (join_session, start_recognition, process_frame, ...).
+
+    importlib is used because inside the factory the name `app` is the Flask instance, not
+    the package. A failure is logged loudly and does not stop the rest of the application
+    (the admin and lecturer pages still work; only live recognition does not).
+    """
+    import importlib
+    try:
+        importlib.import_module('app.socket_io_events')
+    except Exception as exc:
+        app.logger.exception(f'✗ Socket.IO events NOT loaded: {exc}')
+
 
 def configure_celery(app):
     """Configure Celery for background task processing"""
@@ -242,6 +283,27 @@ def register_request_handlers(app):
     def before_request():
         """Track request start time"""
         g.start_time = time.time()
+    
+    @app.before_request
+    def lecturer_area_instructors_only():
+        """
+        Everything under /lecturer/ belongs to instructors. A signed-in user of
+        another type (an administrator) gets a 403 here, instead of an error inside a
+        view that reads instructor-only attributes. A visitor who is not signed in
+        passes through: each route's own login check sends them to the login page.
+        """
+        if request.path != '/lecturer' and not request.path.startswith('/lecturer/'):
+            return None
+        if not current_user.is_authenticated:
+            return None
+        
+        from app.models.user import Instructor
+        if not isinstance(current_user._get_current_object(), Instructor):
+            app.logger.warning(
+                f'Non-instructor {current_user.get_id()} tried to open {request.path}'
+            )
+            abort(403, description='This page is only accessible to instructors')
+        return None
     
     @app.after_request
     def after_request(response):
@@ -302,12 +364,6 @@ def register_blueprints(app):
     except ImportError:
         pass
     
-    try:
-        from app.routes.lecturer.dismissals import dismissals_bp
-        app.register_blueprint(dismissals_bp)
-    except ImportError:
-        pass
-
     # Admin routes - Dashboard (Phase 0)
     from app.routes.admin.dashboard import admin_dashboard_bp
     app.register_blueprint(admin_dashboard_bp)

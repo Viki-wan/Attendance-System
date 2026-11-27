@@ -78,7 +78,7 @@ class ActivityLogger:
                 user_type=user_type,
                 activity_type=activity_type,
                 description=description,
-                timestamp=datetime.now()
+                timestamp=datetime.utcnow()  # stored as UTC (the page converts to local time)
             )
             
             db.session.add(log_entry)
@@ -160,7 +160,7 @@ class ActivityLogger:
     @staticmethod
     def get_recent_activities(hours=24, limit=100):
         """Get recent system-wide activities."""
-        cutoff = datetime.now() - timedelta(hours=hours)
+        cutoff = datetime.utcnow() - timedelta(hours=hours)
         
         activities = ActivityLog.query.filter(
             ActivityLog.timestamp >= cutoff
@@ -184,7 +184,7 @@ class ActivityLogger:
     @staticmethod
     def get_failed_login_attempts(hours=1):
         """Get recent failed login attempts for security monitoring."""
-        cutoff = datetime.now() - timedelta(hours=hours)
+        cutoff = datetime.utcnow() - timedelta(hours=hours)
         
         attempts = ActivityLog.query.filter(
             ActivityLog.activity_type == ActivityLogger.AUTH_FAILED,
@@ -198,7 +198,7 @@ class ActivityLogger:
     @staticmethod
     def cleanup_old_logs(days=90):
         """Delete activity logs older than specified days."""
-        cutoff = datetime.now() - timedelta(days=days)
+        cutoff = datetime.utcnow() - timedelta(days=days)
         
         deleted = ActivityLog.query.filter(
             ActivityLog.timestamp < cutoff

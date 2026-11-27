@@ -1,11 +1,12 @@
 """
 Session Service - Business Logic for Session Management
-Handles session CRUD, eligibility checks, conflict detection, and lifecycle management
+Handles session queries, start/end eligibility, attendance, dismissals and lifecycle management.
+Campus sessions are created by the admin (timetable_admin_service); lecturers never create them.
 """
 
 from datetime import datetime, timedelta, time as dt_time
 from typing import List, Dict, Optional, Tuple
-from sqlalchemy import and_, or_, func, text
+from sqlalchemy import func, text
 from sqlalchemy.orm import joinedload, selectinload
 from flask import current_app
 import os
@@ -15,7 +16,6 @@ from app.models.class_model import Class
 from app.models.student import Student
 from app.models.attendance import Attendance
 from app.models.user import Instructor
-from app.models.timetable import Timetable
 from app.models.settings import Settings
 from app.models.session_dismissal import SessionDismissal
 from app.models.course import StudentCourse
@@ -50,62 +50,84 @@ class SessionService:
 
     def update_missed_sessions(self) -> int:
         """
-        Automatically mark sessions as 'missed' if they weren't started during allocated time
-        Should be run periodically (e.g., every hour via cron job)
-        
+        Housekeeping run whenever a lecturer opens a session list.
+
+        1. A 'scheduled' session whose scheduled END has passed was never held:
+           it becomes 'missed'.
+        2. An 'ongoing' session left running more than
+           ``ongoing_auto_close_minutes`` (default 60) past its scheduled end
+           is closed as 'completed' with a "[AUTO]" note: absentees are filled
+           in and the count is recomputed, but nobody reviewed it.
+
+        A problem here must never break the page that called it.
+
         Returns:
             Number of sessions marked as missed
         """
         current_time = datetime.now()
-        time_window = self._get_setting('session_start_window_minutes', 15)
-        
-        # Find scheduled sessions where the start window has passed
-        missed_sessions = ClassSession.query.filter(
-            ClassSession.status == 'scheduled',
-            ClassSession.date < current_time.date()
-        ).all()
-        
-        # Also check today's sessions where time has passed
-        today_missed = ClassSession.query.filter(
-            ClassSession.status == 'scheduled',
-            ClassSession.date == current_time.date()
-        ).all()
-        
-        count = 0
-        for session in missed_sessions + today_missed:
-            session_datetime = datetime.strptime(
-                f"{session.date} {session.start_time}",
-                "%Y-%m-%d %H:%M:%S"
-            )
-            latest_start = session_datetime + timedelta(minutes=time_window)
-            
-            if current_time > latest_start:
-                session.status = 'missed'
-                session.session_notes = (session.session_notes or '') + \
-                    f"\n[AUTO] Session marked as missed on {current_time.strftime('%Y-%m-%d %H:%M')}"
-                count += 1
-                
-                # Log activity
-                self._log_activity(
-                    session.created_by,
-                    'session_auto_missed',
-                    f'Session {session.session_id} automatically marked as missed'
-                )
-                
-                # Notify instructor
-                self.notification_service.notify_session_missed(session.session_id)
-        
-        if count > 0:
-            try:
+        today = current_time.date()
+        missed_count = 0
+        closed_count = 0
+
+        try:
+            candidates = ClassSession.query.filter(
+                ClassSession.status == 'scheduled',
+                ClassSession.date <= today
+            ).all()
+
+            for session in candidates:
+                if current_time > self._session_end(session):
+                    session.status = 'missed'
+                    session.session_notes = (session.session_notes or '') + \
+                        f"\n[AUTO] Session marked as missed on {current_time.strftime('%Y-%m-%d %H:%M')}"
+                    missed_count += 1
+
+                    log_user_id = self._log_user_for(session)
+                    if log_user_id:
+                        self._log_activity(
+                            log_user_id,
+                            'session_auto_missed',
+                            f'Session {session.session_id} automatically marked as missed'
+                        )
+
+            grace = self._get_setting('ongoing_auto_close_minutes', 60)
+            stale = ClassSession.query.filter(
+                ClassSession.status == 'ongoing',
+                ClassSession.date <= today
+            ).all()
+
+            for session in stale:
+                if current_time > self._session_end(session) + timedelta(minutes=grace):
+                    stamp = current_time.strftime('%Y-%m-%d %H:%M')
+                    self._finalize_session(
+                        session,
+                        f"[AUTO] Left ongoing past its scheduled end; closed on {stamp}. Not reviewed by the lecturer."
+                    )
+                    closed_count += 1
+
+                    log_user_id = self._log_user_for(session)
+                    if log_user_id:
+                        self._log_activity(
+                            log_user_id,
+                            'session_auto_closed',
+                            f'Session {session.session_id} left ongoing and closed automatically. '
+                            f'Attendance: {session.attendance_count}/{session.total_students}'
+                        )
+
+            if missed_count or closed_count:
                 db.session.commit()
-                current_app.logger.info(f"Marked {count} sessions as missed")
-            except Exception as e:
-                db.session.rollback()
-                current_app.logger.error(f"Error updating missed sessions: {str(e)}")
-                return 0
-        
-        return count
-    
+                current_app.logger.info(
+                    f"Marked {missed_count} sessions as missed, auto-closed {closed_count} stale ongoing sessions"
+                )
+        except Exception as e:
+            db.session.rollback()
+            current_app.logger.error(f"Error updating missed/stale sessions: {str(e)}")
+            return 0
+
+        # Notifications after the commit, so a notification problem changes nothing
+        # (the 'missed' notification itself is repaired separately).
+        return missed_count
+
     
     # ==================== SESSION RETRIEVAL ====================
     
@@ -181,7 +203,8 @@ class SessionService:
             ClassSession.start_time.desc()
         ).paginate(page=page, per_page=per_page, error_out=False)
         
-        return sessions.items, total_count 
+        items = self.attach_session_counts(sessions.items)
+        return items, total_count 
 
     def get_todays_sessions_direct(self, instructor_id: str) -> List[ClassSession]:
         """
@@ -225,7 +248,7 @@ class SessionService:
             ClassSession.start_time
         ).all()
         
-        return sessions
+        return self.attach_session_counts(sessions)
     
 
     def get_instructor_classes_for_current_semester(self, instructor_id: str) -> List[Dict]:
@@ -299,175 +322,6 @@ class SessionService:
         # Use the direct method instead of the filtered one
         # This is more reliable and doesn't have the ORM join issues
         return self.get_todays_sessions_direct(instructor_id)    
-    # ==================== SESSION CREATION ====================
-    
-    def create_session(
-        self,
-        class_id: str,
-        date: str,
-        start_time: str,
-        end_time: str,
-        instructor_id: str,
-        notes: Optional[str] = None
-    ) -> Tuple[Optional[ClassSession], Optional[str]]:
-        """
-        Create a new session with conflict detection
-        
-        Returns:
-            Tuple of (session, error_message)
-        """
-        # Validate class ownership
-        if not self._instructor_owns_class(instructor_id, class_id):
-            return None, "You don't have permission to create sessions for this class"
-        
-        # Check for conflicts
-        has_conflict, conflict_msg = self.check_session_conflicts(
-            class_id, date, start_time, end_time, instructor_id
-        )
-        
-        if has_conflict:
-            return None, conflict_msg
-        
-        # Get expected student count
-        student_count = self._get_class_student_count(class_id)
-        
-        # Create session
-        session = ClassSession(
-            class_id=class_id,
-            date=date,
-            start_time=start_time,
-            end_time=end_time,
-            status='scheduled',
-            created_by=instructor_id,
-            total_students=student_count,
-            session_notes=notes
-        )
-        
-        try:
-            db.session.add(session)
-            db.session.commit()
-            
-            # Log activity
-            self._log_activity(
-                instructor_id,
-                'session_created',
-                f'Created session for class {class_id} on {date}'
-            )
-            
-            return session, None
-        except Exception as e:
-            db.session.rollback()
-            current_app.logger.error(f"Error creating session: {str(e)}")
-            return None, "Failed to create session"
-    
-    def create_sessions_from_timetable(
-        self,
-        start_date: datetime,
-        end_date: datetime,
-        class_id: Optional[str] = None,
-        instructor_id: Optional[str] = None
-    ) -> Tuple[int, List[str]]:
-        """
-        Auto-generate sessions from timetable with semester awareness
-        
-        Args:
-            start_date: Start date for generation
-            end_date: End date for generation
-            class_id: Optional specific class (None = all classes)
-            instructor_id: Optional filter by instructor
-            
-        Returns:
-            Tuple of (created_count, errors_list)
-        """
-        created_count = 0
-        errors = []
-        
-        # Get current semester
-        current_semester = SessionService.get_current_semester()
-
-        
-        # Get timetable entries
-        query = Timetable.query.filter(Timetable.is_active == True)
-        if class_id:
-            query = query.filter(Timetable.class_id == class_id)
-        
-        # Join with classes to filter by semester
-        query = query.join(Class, Timetable.class_id == Class.class_id)\
-                     .filter(Class.semester == current_semester)
-        
-        timetable_entries = query.all()
-        
-        # Check holidays
-        holidays = self._get_holidays(start_date, end_date)
-        
-        # Generate sessions for each day in range
-        current_date = start_date
-        while current_date <= end_date:
-            # Skip holidays and non-semester periods
-            if current_date.date() in holidays or not self.is_in_semester(current_date):
-                current_date += timedelta(days=1)
-                continue
-            
-            day_of_week = current_date.weekday()  # Monday=0, Sunday=6
-            # Convert to schema format (Sunday=0)
-            schema_day = 0 if day_of_week == 6 else day_of_week + 1
-            
-            # Find matching timetable entries
-            for entry in timetable_entries:
-                if entry.day_of_week != schema_day:
-                    continue
-                
-                # Check if session already exists
-                existing = ClassSession.query.filter_by(
-                    class_id=entry.class_id,
-                    date=current_date.date().isoformat(),
-                    start_time=entry.start_time
-                ).first()
-                
-                if existing:
-                    continue
-                
-                # Get instructor for this class
-                instructor = self._get_class_instructor(entry.class_id)
-                if not instructor:
-                    errors.append(f"No instructor assigned to {entry.class_id}")
-                    continue
-                
-                # Filter by instructor if specified
-                if instructor_id and instructor.instructor_id != instructor_id:
-                    continue
-                
-                # Check conflicts
-                has_conflict, _ = self.check_session_conflicts(
-                    entry.class_id,
-                    current_date.date().isoformat(),
-                    entry.start_time,
-                    entry.end_time,
-                    instructor.instructor_id
-                )
-                
-                if has_conflict:
-                    continue
-                
-                # Create session
-                session, error = self.create_session(
-                    class_id=entry.class_id,
-                    date=current_date.date().isoformat(),
-                    start_time=entry.start_time,
-                    end_time=entry.end_time,
-                    instructor_id=instructor.instructor_id,
-                    notes="Auto-generated from timetable"
-                )
-                
-                if session:
-                    created_count += 1
-                else:
-                    errors.append(error)
-            
-            current_date += timedelta(days=1)
-        
-        return created_count, errors
-    
     # ==================== SESSION ELIGIBILITY ====================
     
     def can_start_session(
@@ -476,44 +330,57 @@ class SessionService:
         current_time: Optional[datetime] = None
     ) -> Tuple[bool, str]:
         """
-        Check if session can be started now
-        
+        Check if session can be started now.
+
+        A session can be started only when it is 'scheduled', its date is
+        today, and the time is inside the start window: from
+        ``session_start_window_minutes`` (default 15) before its start until
+        its scheduled end.
+
         Returns:
             Tuple of (can_start, reason)
         """
         session = self.get_session_by_id(session_id)
         if not session:
             return False, "Session not found"
-        
+
         if session.status == 'ongoing':
             return False, "Session is already ongoing"
-        
-        if session.status in ['completed', 'cancelled', 'dismissed']:
+
+        if session.status == 'missed':
+            return False, "This session was missed and can no longer be started"
+
+        if session.status != 'scheduled':
             return False, f"Session is already {session.status}"
-        
-        # Get time window setting (default ±15 minutes)
-        time_window = self._get_setting('session_start_window_minutes', 15)
-        
-        if current_time is None:
-            current_time = datetime.now()
-        
-        # Parse session date and time
-        session_datetime = datetime.strptime(
-            f"{session.date} {session.start_time}",
-            "%Y-%m-%d %H:%M:%S"
-        )
-        
-        # Calculate time window
-        earliest_start = session_datetime - timedelta(minutes=time_window)
-        latest_start = session_datetime + timedelta(minutes=time_window)
-        
-        if current_time < earliest_start:
-            minutes_until = int((earliest_start - current_time).total_seconds() / 60)
+
+        return self._start_window_check(session, current_time)
+
+    def _start_window_check(
+        self,
+        session: ClassSession,
+        current_time: Optional[datetime] = None
+    ) -> Tuple[bool, str]:
+        """The date and time part of the start rule (status is checked by the caller)"""
+        now = current_time or datetime.now()
+        start_dt = self._session_start(session)
+        end_dt = self._session_end(session)
+
+        if start_dt.date() < now.date():
+            return False, f"This session was scheduled for {start_dt.strftime('%Y-%m-%d')} and can no longer be started"
+
+        if start_dt.date() > now.date():
+            return False, f"This session is scheduled for {start_dt.strftime('%Y-%m-%d')}. It can only be started on the day"
+
+        lead = self._get_setting('session_start_window_minutes', 15)
+        earliest = start_dt - timedelta(minutes=lead)
+
+        if now < earliest:
+            minutes_until = int((earliest - now).total_seconds() // 60) + 1
             return False, f"Too early. Session can be started in {minutes_until} minutes"
-        
-        if current_time > latest_start:
-            return False, "Session start window has passed. Please reschedule."
-        
+
+        if now > end_dt:
+            return False, "The scheduled time of this session has ended, so it can no longer be started"
+
         return True, "Session can be started"
     
     def get_session_eligibility_status(self, session_id: int) -> Dict:
@@ -559,19 +426,19 @@ class SessionService:
         
         # Initialize attendance records for all expected students
         self._initialize_attendance_records(session_id)
+        self._fill_total_students(session)
         
         try:
-            db.session.commit()
-            
-            # Log activity
+            # Logged before the commit so the entry is saved with the change
             self._log_activity(
                 instructor_id,
                 'session_started',
                 f'Started session {session_id} for class {session.class_id}'
             )
+            db.session.commit()
             
-            # Send notifications to students
-            self.notification_service.notify_session_started(session_id)
+            # A notification problem must not turn a started session into a failure
+            self._notify('notify_session_started', session_id)
             
             return True, "Session started successfully"
         except Exception as e:
@@ -586,335 +453,170 @@ class SessionService:
         notes: Optional[str] = None
     ) -> Tuple[bool, str]:
         """
-        End a session and finalize attendance
-        
+        End a session and finalize attendance.
+
+        One transaction: absentees are filled in, the late threshold is applied
+        to automatically recognised students, attendance_count is recomputed
+        (Present + Late; Excused is not counted) and the activity is logged.
+
         Returns:
             Tuple of (success, message)
         """
         session = self.get_session_by_id(session_id)
         if not session:
             return False, "Session not found"
-        
+
         # Verify ownership
         if not self._instructor_owns_session(instructor_id, session_id):
             return False, "You don't have permission to end this session"
-        
+
         if session.status != 'ongoing':
             return False, "Session is not ongoing"
-        
-        # Mark absent students
-        self._mark_absent_students(session_id)
-        
-        # Mark late students based on threshold
-        self._apply_late_threshold(session_id)
-        
-        # Update session
-        session.status = 'completed'
-        if notes:
-            session.session_notes = (session.session_notes or '') + f"\nEnd notes: {notes}"
-        
-        # Update statistics
-        session.attendance_count = self._count_present_students(session_id)
-        
+
         try:
-            db.session.commit()
-            
-            # Log activity
+            notes = (notes or '').strip()
+            self._finalize_session(session, f"End notes: {notes}" if notes else None)
+
+            # Logged before the commit so the entry is saved with the change
             self._log_activity(
                 instructor_id,
                 'session_ended',
                 f'Ended session {session_id}. Attendance: {session.attendance_count}/{session.total_students}'
             )
-            
-            # Send low attendance alerts if needed
-            self._check_low_attendance_alert(session_id)
-            
-            return True, "Session ended successfully"
+            db.session.commit()
         except Exception as e:
             db.session.rollback()
             current_app.logger.error(f"Error ending session: {str(e)}")
             return False, "Failed to end session"
-    
+
+        # The session is already ended: an alert problem must not report a failure
+        try:
+            self._check_low_attendance_alert(session_id)
+        except Exception as e:
+            current_app.logger.error(f"Low attendance alert failed for session {session_id}: {str(e)}")
+
+        return True, "Session ended successfully"
+
     def dismiss_session(
         self,
         session_id: int,
         instructor_id: str,
         reason: str,
-        reschedule_date: Optional[str] = None,
-        reschedule_time: Optional[str] = None
+        notes: Optional[str] = None
     ) -> Tuple[bool, str]:
         """
-        Dismiss/cancel a session with optional rescheduling
-        
+        Dismiss a scheduled session the lecturer cannot hold.
+
+        Lecturers do not reschedule: the admin owns the timetable and the
+        sessions, and only the admin side can check for clashes. A make-up
+        time is agreed outside the system. So this only records the
+        dismissal and sets the status; it never creates or moves a session.
+
+        Only a session that is still 'scheduled' can be dismissed. Once it
+        has started it is ended, not dismissed.
+
         Returns:
             Tuple of (success, message)
         """
         session = self.get_session_by_id(session_id)
         if not session:
             return False, "Session not found"
-        
+
         # Verify ownership
         if not self._instructor_owns_session(instructor_id, session_id):
             return False, "You don't have permission to dismiss this session"
-        
-        if session.status in ['completed', 'cancelled']:
-            return False, f"Cannot dismiss {session.status} session"
-        
-        # Create dismissal record
+
+        if session.status != 'scheduled':
+            return False, f"Only scheduled sessions can be dismissed (this one is {session.status})"
+
+        reason = (reason or '').strip()
+        if not reason:
+            return False, "A reason is required"
+
         dismissal = SessionDismissal(
             session_id=session_id,
             instructor_id=instructor_id,
             reason=reason,
-            rescheduled_to=reschedule_date,
-            rescheduled_time=reschedule_time,
-            status='rescheduled' if reschedule_date else 'dismissed'
+            notes=(notes or '').strip() or None,
+            status='dismissed'
         )
-        
-        # Update session status
         session.status = 'dismissed'
-        
+
         try:
             db.session.add(dismissal)
-            
-            # Create rescheduled session if date provided
-            if reschedule_date and reschedule_time:
-                new_session, error = self.create_session(
-                    class_id=session.class_id,
-                    date=reschedule_date,
-                    start_time=reschedule_time,
-                    end_time=session.end_time,
-                    instructor_id=instructor_id,
-                    notes=f"Rescheduled from {session.date}. Reason: {reason}"
-                )
-                
-                if not new_session:
-                    db.session.rollback()
-                    return False, f"Failed to reschedule: {error}"
-            
-            db.session.commit()
-            
-            # Log activity
+            # Logged before the commit so the entry is saved with the dismissal
             self._log_activity(
                 instructor_id,
                 'session_dismissed',
                 f'Dismissed session {session_id}. Reason: {reason}'
             )
-            
-            # Notify students
-            self.notification_service.notify_session_dismissed(
-                session_id, reason, reschedule_date
-            )
-            
-            return True, "Session dismissed successfully"
+            db.session.commit()
         except Exception as e:
             db.session.rollback()
             current_app.logger.error(f"Error dismissing session: {str(e)}")
             return False, "Failed to dismiss session"
+
+        self._notify('notify_session_dismissed', session_id, reason)
+        return True, "Session dismissed successfully"
     
-    def suggest_reschedule_dates(
-        self,
-        session_id: int,
-        days_ahead: int = 14
-    ) -> List[Dict]:
-        """
-        Suggest available reschedule dates based on timetable
-        
-        Returns:
-            List of dicts with available slots
-        """
-        session = self.get_session_by_id(session_id)
-        if not session:
-            return []
-        
-        suggestions = []
-        
-        # Get class timetable
-        timetable_entries = Timetable.query.filter_by(
-            class_id=session.class_id,
-            is_active=True
-        ).all()
-        
-        # Get instructor
-        instructor = self._get_class_instructor(session.class_id)
-        if not instructor:
-            return []
-        
-        # Check next N days
-        start_date = datetime.now() + timedelta(days=1)
-        end_date = start_date + timedelta(days=days_ahead)
-        holidays = self._get_holidays(start_date, end_date)
-        
-        current_date = start_date
-        while current_date <= end_date:
-            if current_date.date() in holidays:
-                current_date += timedelta(days=1)
-                continue
-            
-            day_of_week = current_date.weekday()
-            schema_day = 0 if day_of_week == 6 else day_of_week + 1
-            
-            for entry in timetable_entries:
-                if entry.day_of_week != schema_day:
-                    continue
-                
-                # Check if slot is available
-                has_conflict, _ = self.check_session_conflicts(
-                    session.class_id,
-                    current_date.date().isoformat(),
-                    entry.start_time,
-                    entry.end_time,
-                    instructor.instructor_id
-                )
-                
-                if not has_conflict:
-                    suggestions.append({
-                        'date': current_date.date().isoformat(),
-                        'start_time': entry.start_time,
-                        'end_time': entry.end_time,
-                        'day_name': current_date.strftime('%A')
-                    })
-            
-            current_date += timedelta(days=1)
-        
-        return suggestions[:10]  # Return top 10 suggestions
-    
-    # ==================== CONFLICT DETECTION ====================
-    
-    def check_session_conflicts(
-        self,
-        class_id: str,
-        date: str,
-        start_time: str,
-        end_time: str,
-        instructor_id: str,
-        exclude_session_id: Optional[int] = None
-    ) -> Tuple[bool, str]:
-        """
-        Check for session conflicts
-        
-        Returns:
-            Tuple of (has_conflict, conflict_message)
-        """
-        # Check for same class conflicts
-        class_conflict = ClassSession.query.filter(
-            ClassSession.class_id == class_id,
-            ClassSession.date == date,
-            ClassSession.status.in_(['scheduled', 'ongoing']),
-            or_(
-                and_(
-                    ClassSession.start_time <= start_time,
-                    ClassSession.end_time > start_time
-                ),
-                and_(
-                    ClassSession.start_time < end_time,
-                    ClassSession.end_time >= end_time
-                ),
-                and_(
-                    ClassSession.start_time >= start_time,
-                    ClassSession.end_time <= end_time
-                )
-            )
-        )
-        
-        if exclude_session_id:
-            class_conflict = class_conflict.filter(
-                ClassSession.session_id != exclude_session_id
-            )
-        
-        if class_conflict.first():
-            return True, "Another session already scheduled for this class at this time"
-        
-        # Check for instructor conflicts
-        instructor_sessions = ClassSession.query.join(
-            Class, ClassSession.class_id == Class.class_id
-        ).join(
-            db.Table('class_instructors'),
-            and_(
-                db.Table('class_instructors').c.class_id == Class.class_id,
-                db.Table('class_instructors').c.instructor_id == instructor_id
-            )
-        ).filter(
-            ClassSession.date == date,
-            ClassSession.status.in_(['scheduled', 'ongoing']),
-            or_(
-                and_(
-                    ClassSession.start_time <= start_time,
-                    ClassSession.end_time > start_time
-                ),
-                and_(
-                    ClassSession.start_time < end_time,
-                    ClassSession.end_time >= end_time
-                ),
-                and_(
-                    ClassSession.start_time >= start_time,
-                    ClassSession.end_time <= end_time
-                )
-            )
-        )
-        
-        if exclude_session_id:
-            instructor_sessions = instructor_sessions.filter(
-                ClassSession.session_id != exclude_session_id
-            )
-        
-        conflict = instructor_sessions.first()
-        if conflict:
-            return True, f"You have another session scheduled at this time for class {conflict.class_id}"
-        
-        return False, ""
     
     # ==================== STUDENT MANAGEMENT ====================
     
     def get_expected_students(self, session_id: int) -> List[Dict]:
-        """Get list of students expected to attend session"""
+        """
+        Students expected at a session.
+
+        The roster is the class's students (same course and year of study,
+        ``Class.students``). Anyone who already has an attendance row for this
+        session but is no longer in that roster is still listed, flagged
+        ``in_class=False``, so counts and the list always agree.
+        """
         session = self.get_session_by_id(session_id)
         if not session:
             return []
-        
-        # Get students enrolled in this class's course
-        students = db.session.query(Student, Attendance).join(
-            StudentCourse, Student.student_id == StudentCourse.student_id
-        ).join(
-            Class, StudentCourse.course_code == Class.course_code
-        ).outerjoin(
-            Attendance,
-            and_(
-                Attendance.student_id == Student.student_id,
-                Attendance.session_id == session_id
-            )
-        ).filter(
-            Class.class_id == session.class_id,
-            Student.is_active == 1,
-            StudentCourse.status == 'Active'
-        ).all()
-        
-        result = []
-        for student, attendance in students:
-            # Construct proper image URL
-            image_url = None
-            if student.image_path:
-                # Extract filename from path
-                filename = os.path.basename(student.image_path)
-                image_url = f'/student_images/{filename}'
-            else:
-                # Try to construct from student_id
-                # Handle both formats: S18-45808-22 -> S18_45808_22.jpg
-                filename = f"{student.student_id.replace('-', '_')}.jpg"
-                image_url = f'/student_images/{filename}'
-            
-            result.append({
-                'student_id': student.student_id,
-                'name': f"{student.fname} {student.lname}",
-                'email': student.email,
-                'image_path': image_url,  # ← Changed: now uses constructed URL
-                'has_encoding': student.face_encoding is not None,
-                'attendance_status': attendance.status if attendance else 'Absent',
-                'attendance_time': attendance.timestamp if attendance else None,
-                'confidence_score': attendance.confidence_score if attendance else None
-            })
-        
-        return result
-    
+
+        class_ = session.class_
+        roster = class_.students if class_ else []
+        records = {
+            a.student_id: a
+            for a in Attendance.query.filter_by(session_id=session_id).all()
+        }
+        roster_ids = {s.student_id for s in roster}
+
+        rows = [self._expected_row(s, records.get(s.student_id), True) for s in roster]
+        for student_id, record in records.items():
+            if student_id in roster_ids:
+                continue
+            student = Student.query.get(student_id)
+            if student:
+                rows.append(self._expected_row(student, record, False))
+
+        rows.sort(key=lambda r: ((r['name'] or '').lower(), r['student_id']))
+        return rows
+
+    @staticmethod
+    def _expected_row(student, attendance, in_class: bool) -> Dict:
+        """One expected-student entry (plain dict, used by the lecturer pages)"""
+        if student.image_path:
+            filename = os.path.basename(student.image_path)
+        else:
+            # Handle both formats: S18-45808-22 -> S18_45808_22.jpg
+            filename = f"{student.student_id.replace('-', '_')}.jpg"
+        return {
+            'student_id': student.student_id,
+            'name': f"{student.fname} {student.lname}",
+            'email': student.email,
+            'image_path': f'/student_images/{filename}',
+            'has_encoding': student.face_encoding is not None,
+            'attendance_status': attendance.status if attendance else 'Absent',
+            'attendance_time': attendance.timestamp if attendance else None,
+            'confidence_score': attendance.confidence_score if attendance else None,
+            'method': attendance.method if attendance else None,
+            'notes': attendance.notes if attendance else None,
+            'has_record': attendance is not None,
+            'in_class': in_class,
+        }
+
     def calculate_session_statistics(self, session_id: int) -> Dict:
         """Calculate comprehensive session statistics"""
         session = self.get_session_by_id(session_id)
@@ -945,10 +647,140 @@ class SessionService:
             'attendance_rate': round(attendance_rate, 2),
             'students_without_encoding': no_encoding,
             'session_status': session.status,
-            'start_time': session.start_time,
-            'end_time': session.end_time
+            'start_time': str(session.start_time) if session.start_time is not None else None,
+            'end_time': str(session.end_time) if session.end_time is not None else None
         }
     
+    # ==================== CORRECTIONS (lecturer) ====================
+
+    def correction_window_status(self, session: ClassSession, now: Optional[datetime] = None) -> Dict:
+        """
+        Can a lecturer correct this session's attendance right now?
+
+        Only completed sessions can be corrected. The window is the setting
+        ``lecturer_correction_window_hours`` counted from the session's
+        scheduled end (0 = lecturers cannot correct). Administrators are never
+        limited; this check is for lecturers only.
+        """
+        from app.services.settings_admin_service import get_correction_window_hours
+
+        hours = get_correction_window_hours()
+        now = now or datetime.now()
+        result = {'allowed': False, 'reason': '', 'window_hours': hours, 'closes_at': None}
+
+        if session.status != 'completed':
+            result['reason'] = 'Only completed sessions can be corrected.'
+            return result
+
+        if not hours or hours <= 0:
+            result['reason'] = ('Lecturer corrections are switched off. '
+                                'Ask an administrator to correct this session.')
+            return result
+
+        closes_at = self._to_datetime(session.date, session.end_time) + timedelta(hours=hours)
+        result['closes_at'] = closes_at
+        if now > closes_at:
+            result['reason'] = (f"The correction window closed on {closes_at.strftime('%d %b %Y, %H:%M')}. "
+                                "Ask an administrator to correct this session.")
+            return result
+
+        result['allowed'] = True
+        return result
+
+    def correct_attendance(
+        self,
+        session_id: int,
+        instructor_id: str,
+        changes: Dict[str, str],
+        reason: str
+    ) -> Tuple[bool, str, int]:
+        """
+        Apply a lecturer's corrections to a completed session.
+
+        ``changes`` maps student_id -> new status. All or nothing: the rows,
+        the recomputed attendance_count and the activity log are one
+        transaction. Students whose status does not change are skipped.
+
+        Returns:
+            Tuple of (success, message, number of records changed)
+        """
+        session = self.get_session_by_id(session_id)
+        if not session:
+            return False, "Session not found", 0
+
+        if not self._instructor_owns_session(instructor_id, session_id):
+            return False, "You don't have permission to correct this session", 0
+
+        window = self.correction_window_status(session)
+        if not window['allowed']:
+            return False, window['reason'], 0
+
+        reason = (reason or '').strip()
+        if not reason:
+            return False, "A reason is required for corrections.", 0
+        if len(reason) > 500:
+            return False, "The reason is too long (500 characters at most).", 0
+
+        expected = {row['student_id'] for row in self.get_expected_students(session_id)}
+        for student_id, status in changes.items():
+            if status not in Attendance.VALID_STATUSES:
+                return False, f"Invalid status for {student_id}.", 0
+            if student_id not in expected:
+                return False, f"{student_id} is not in this class.", 0
+
+        now = datetime.now()
+        changed = 0
+        try:
+            for student_id, new_status in changes.items():
+                record = Attendance.query.filter_by(
+                    session_id=session_id, student_id=student_id
+                ).first()
+                old_status = record.status if record else Attendance.STATUS_ABSENT
+                if old_status == new_status:
+                    continue
+
+                if record is None:
+                    record = Attendance(session_id=session_id, student_id=student_id)
+                    db.session.add(record)
+
+                record.status = new_status
+                record.marked_by = instructor_id
+                record.method = Attendance.METHOD_MANUAL
+                record.timestamp = now
+                entry = (f"[Corrected by {instructor_id} on {now.strftime('%Y-%m-%d %H:%M')}: "
+                         f"{old_status} -> {new_status}. Reason: {reason}]")
+                record.notes = f"{record.notes}\n{entry}" if record.notes else entry
+                changed += 1
+
+            if changed == 0:
+                db.session.rollback()
+                return False, "No changes to save.", 0
+
+            db.session.flush()
+            session.attendance_count = self._count_present_students(session_id)
+            self._fill_total_students(session)
+            self._log_activity(
+                instructor_id,
+                'attendance_corrected',
+                f'Corrected {changed} attendance record(s) for session {session_id}. Reason: {reason}'
+            )
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            current_app.logger.error(f"Error correcting attendance: {str(e)}")
+            return False, "Failed to save corrections", 0
+
+        return True, f"Corrected {changed} attendance record(s).", changed
+
+    @staticmethod
+    def _to_datetime(date_value, time_value) -> datetime:
+        """Combine a session's date and time (objects or 'YYYY-MM-DD' / 'HH:MM[:SS]' strings)"""
+        if isinstance(date_value, str):
+            date_value = datetime.strptime(date_value[:10], '%Y-%m-%d').date()
+        if isinstance(time_value, str):
+            time_value = datetime.strptime(time_value[:8], '%H:%M:%S' if len(time_value) >= 8 else '%H:%M').time()
+        return datetime.combine(date_value, time_value)
+
     # ==================== HELPER METHODS ====================
     
     def _instructor_owns_class(self, instructor_id: str, class_id: str) -> bool:
@@ -971,21 +803,10 @@ class SessionService:
         return self._instructor_owns_class(instructor_id, session.class_id)
     
     def _get_class_student_count(self, class_id: str) -> int:
-        """Get number of students enrolled in class"""
-        count = db.session.execute(
-            text("""
-                SELECT COUNT(DISTINCT s.student_id)
-                FROM students s
-                JOIN student_courses sc ON s.student_id = sc.student_id
-                JOIN classes c ON sc.course_code = c.course_code
-                WHERE c.class_id = :class_id
-                AND s.is_active = 1
-                AND sc.status = 'Active'
-            """),
-            {'class_id': class_id}
-        ).scalar()
-        return count or 0
-    
+        """Number of students in the class (same course and year of study)"""
+        class_ = Class.query.get(class_id)
+        return class_.student_count if class_ else 0
+
     def _get_class_instructor(self, class_id: str) -> Optional[Instructor]:
         """Get primary instructor for class"""
         result = db.session.execute(
@@ -1003,83 +824,89 @@ class SessionService:
         return None
     
     def _initialize_attendance_records(self, session_id: int):
-        """Create empty attendance records for all expected students"""
+        """Create an Absent placeholder row for every student in the class roster"""
         session = self.get_session_by_id(session_id)
-        if not session:
+        if not session or not session.class_:
             return
-        
-        # Get all enrolled students
-        students = db.session.execute(
-            text("""
-                SELECT DISTINCT s.student_id
-                FROM students s
-                JOIN student_courses sc ON s.student_id = sc.student_id
-                JOIN classes c ON sc.course_code = c.course_code
-                WHERE c.class_id = :class_id
-                AND s.is_active = 1
-                AND sc.status = 'Active'
-            """),
-            {'class_id': session.class_id}
-        ).fetchall()
-        
-        for student_row in students:
-            # Check if record exists
-            existing = Attendance.query.filter_by(
-                student_id=student_row[0],
-                session_id=session_id
-            ).first()
-            
-            if not existing:
-                attendance = Attendance(
-                    student_id=student_row[0],
+
+        existing = {
+            a.student_id
+            for a in Attendance.query.filter_by(session_id=session_id).all()
+        }
+        for student in session.class_.students:
+            if student.student_id not in existing:
+                db.session.add(Attendance(
+                    student_id=student.student_id,
                     session_id=session_id,
-                    status='Absent',
-                    method='pending'
-                )
-                db.session.add(attendance)
-        
+                    status=Attendance.STATUS_ABSENT,
+                    method=Attendance.METHOD_FACE_RECOGNITION,
+                    timestamp=datetime.now(),
+                ))
+
         db.session.flush()
-    
+
+    def _fill_total_students(self, session: ClassSession):
+        """Set total_students from the class roster only when it is still 0"""
+        if not session.total_students:
+            session.total_students = self._get_class_student_count(session.class_id)
+
     def _mark_absent_students(self, session_id: int):
-        """Mark students without attendance as absent"""
-        db.session.execute(
-            text("""
-                UPDATE attendance 
-                SET status = 'Absent', method = 'auto'
-                WHERE session_id = :session_id 
-                AND status NOT IN ('Present', 'Late', 'Excused')
-            """),
-            {'session_id': session_id}
-        )
-    
-    def _apply_late_threshold(self, session_id: int):
-        """Mark students as late based on threshold setting"""
+        """
+        Make sure every expected student has a row and that none is left in an
+        unknown state: students without a row are marked Absent by the system,
+        and a row with an unrecognised status becomes Absent.
+        """
         session = self.get_session_by_id(session_id)
         if not session:
             return
-        
-        # Get late threshold (default 10 minutes)
+
+        records = {
+            a.student_id: a
+            for a in Attendance.query.filter_by(session_id=session_id).all()
+        }
+        for student in (session.class_.students if session.class_ else []):
+            if student.student_id not in records:
+                db.session.add(Attendance(
+                    student_id=student.student_id,
+                    session_id=session_id,
+                    status=Attendance.STATUS_ABSENT,
+                    method=Attendance.METHOD_FACE_RECOGNITION,
+                    timestamp=datetime.now(),
+                ))
+        for record in records.values():
+            if record.status not in Attendance.VALID_STATUSES:
+                record.status = Attendance.STATUS_ABSENT
+
+        db.session.flush()
+
+    def _apply_late_threshold(self, session_id: int):
+        """
+        Mark automatically recognised students as Late when they were
+        recognised after the threshold (setting auto_mark_late_threshold,
+        default 10 minutes after the scheduled start).
+
+        Only rows made by the recogniser (method face_recognition or api, with
+        a confidence score) are considered. A status the lecturer set by hand
+        is a decision and is never changed here.
+        """
+        session = self.get_session_by_id(session_id)
+        if not session:
+            return
+
         late_threshold = self._get_setting('auto_mark_late_threshold', 10)
-        
-        # Calculate cutoff time
-        session_start = datetime.strptime(
-            f"{session.date} {session.start_time}",
-            "%Y-%m-%d %H:%M:%S"
-        )
-        late_cutoff = session_start + timedelta(minutes=late_threshold)
-        
-        # Mark late students
-        db.session.execute(
-            text("""
-                UPDATE attendance 
-                SET status = 'Late'
-                WHERE session_id = :session_id 
-                AND status = 'Present'
-                AND timestamp > :cutoff
-            """),
-            {'session_id': session_id, 'cutoff': late_cutoff}
-        )
-    
+        cutoff = self._to_datetime(session.date, session.start_time) + timedelta(minutes=late_threshold)
+
+        for record in Attendance.query.filter_by(
+            session_id=session_id, status=Attendance.STATUS_PRESENT
+        ).all():
+            if (record.method in (Attendance.METHOD_FACE_RECOGNITION, Attendance.METHOD_API)
+                    and record.confidence_score is not None
+                    and record.timestamp is not None
+                    and record.timestamp > cutoff):
+                record.status = Attendance.STATUS_LATE
+
+        db.session.flush()
+
     def _count_present_students(self, session_id: int) -> int:
         """Count students marked as present or late"""
         count = db.session.execute(
@@ -1092,24 +919,97 @@ class SessionService:
         ).scalar()
         return count or 0
     
+    def _finalize_session(self, session: ClassSession, note: Optional[str] = None):
+        """
+        Close a session: absentees filled in, late threshold applied, status
+        'completed', total_students filled if still 0, attendance_count =
+        Present + Late. Does not log and does not commit (the caller does,
+        in the same transaction).
+        """
+        session_id = session.session_id
+
+        # Everyone expected gets a row; unmarked students are Absent
+        self._mark_absent_students(session_id)
+
+        # Students recognised after the threshold are Late
+        self._apply_late_threshold(session_id)
+        db.session.flush()
+
+        session.status = 'completed'
+        if note:
+            session.session_notes = (session.session_notes or '') + f"\n{note}"
+        self._fill_total_students(session)
+        session.attendance_count = self._count_present_students(session_id)
+
+    def _log_user_for(self, session: ClassSession) -> Optional[str]:
+        """Who an automatic action is logged under: created_by, else the class's instructor, else nobody"""
+        if session.created_by:
+            return session.created_by
+        class_instructor = self._get_class_instructor(session.class_id)
+        return class_instructor.instructor_id if class_instructor else None
+
+    def _session_start(self, session: ClassSession) -> datetime:
+        return self._to_datetime(session.date, session.start_time)
+
+    def _session_end(self, session: ClassSession) -> datetime:
+        """Scheduled end; never earlier than the start (bad data)"""
+        start = self._session_start(session)
+        end = self._to_datetime(session.date, session.end_time)
+        return end if end > start else start
+
+    def attach_session_counts(self, sessions):
+        """
+        Give each session the numbers the lecturer pages should show, computed
+        from the class roster (course + year of study, ``Class.students``)
+        instead of the stored total_students / attendance_count columns, which
+        are 0 on admin-generated sessions and wrong on old generated data.
+
+        Adds plain attributes (nothing is written to the database):
+          view_expected   students in the class roster
+          view_present    Present + Late among roster students (live for
+                          ongoing and completed sessions, else 0)
+          view_startable  True if a 'scheduled' session can be started now
+          view_start_hint why it cannot (or that it can)
+          view_is_today   the session's date is today
+        """
+        if not sessions:
+            return sessions
+
+        now = datetime.now()
+        roster_cache: Dict[str, set] = {}
+
+        def roster_ids(session) -> set:
+            if session.class_id not in roster_cache:
+                class_ = session.class_
+                roster_cache[session.class_id] = (
+                    {s.student_id for s in class_.students} if class_ else set()
+                )
+            return roster_cache[session.class_id]
+
+        live_ids = [s.session_id for s in sessions if s.status in ('ongoing', 'completed')]
+        rows_by_session: Dict[int, list] = {}
+        if live_ids:
+            for a in Attendance.query.filter(Attendance.session_id.in_(live_ids)).all():
+                rows_by_session.setdefault(a.session_id, []).append(a)
+
+        for session in sessions:
+            roster = roster_ids(session)
+            session.view_expected = len(roster)
+            session.view_present = sum(
+                1 for a in rows_by_session.get(session.session_id, [])
+                if a.student_id in roster and a.status in ('Present', 'Late')
+            )
+            session.view_is_today = self._session_start(session).date() == now.date()
+            if session.status == 'scheduled':
+                session.view_startable, session.view_start_hint = self._start_window_check(session, now)
+            else:
+                session.view_startable, session.view_start_hint = False, ''
+
+        return sessions
+
     def _is_session_past(self, session: ClassSession) -> bool:
         """Check if session time has passed"""
-        session_end = datetime.strptime(
-            f"{session.date} {session.end_time}",
-            "%Y-%m-%d %H:%M:%S"
-        )
-        return datetime.now() > session_end
-    
-    def _get_holidays(self, start_date: datetime, end_date: datetime) -> set:
-        """Get set of holiday dates in range"""
-        from app.models.holiday import Holiday
-        
-        holidays = Holiday.query.filter(
-            Holiday.date >= start_date.date(),
-            Holiday.date <= end_date.date()
-        ).all()
-        
-        return {h.date for h in holidays}
+        return datetime.now() > self._session_end(session)
     
     def _get_setting(self, key: str, default: any) -> any:
         """Get system setting value"""
@@ -1121,6 +1021,23 @@ class SessionService:
                 return default
         return default
     
+    def _notify(self, method_name: str, *args):
+        """
+        Send a notification without ever turning a committed action into a
+        reported failure. A missing method or a notification error is logged
+        and ignored.
+        """
+        try:
+            method = getattr(self.notification_service, method_name, None)
+            if method is None:
+                current_app.logger.warning(
+                    f"NotificationService has no '{method_name}'; notification skipped"
+                )
+                return
+            method(*args)
+        except Exception as e:
+            current_app.logger.error(f"Notification '{method_name}' failed: {str(e)}")
+
     def _log_activity(self, user_id: str, activity_type: str, description: str):
         """Log activity to activity_log table"""
         from app.models.activity_log import ActivityLog
@@ -1135,13 +1052,14 @@ class SessionService:
         db.session.flush()
     
     def _check_low_attendance_alert(self, session_id: int):
-        """Send alert if attendance is below threshold"""
+        """Send alert if attendance is below the low-attendance threshold (Settings page)"""
+        from app.services.settings_admin_service import get_low_threshold
+
         stats = self.calculate_session_statistics(session_id)
-        
-        # Get threshold from settings (default 70%)
-        threshold = self._get_setting('low_attendance_threshold', 70)
-        
-        if stats['attendance_rate'] < threshold:
+        if not stats:
+            return
+
+        if stats['attendance_rate'] < get_low_threshold():
             session = self.get_session_by_id(session_id)
             self.notification_service.notify_low_attendance(
                 session_id,

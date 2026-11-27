@@ -300,6 +300,7 @@
     {% include 'partials/_flash_messages.html' %}
 
     <form id="preferencesForm" method="POST" action="{{ url_for('preferences.update') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <!-- Appearance Settings -->
         <div class="preference-card">
             <div class="preference-card-header">
@@ -549,6 +550,8 @@
 
 {% block extra_js %}
 <script>
+    // Every state-changing request below sends this token; without it Flask-WTF answers 400
+    const CSRF_TOKEN = '{{ csrf_token() }}';
     // Theme Selection
     function selectTheme(theme) {
         document.querySelectorAll('.theme-option').forEach(el => {
@@ -600,6 +603,9 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',
+                'X-CSRFToken': CSRF_TOKEN,
+                // the route answers JSON (not a redirect) only for AJAX requests
+                'X-Requested-With': 'XMLHttpRequest',
             },
             body: new URLSearchParams(data)
         })
@@ -611,6 +617,7 @@
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
+                        'X-CSRFToken': CSRF_TOKEN,
                     },
                     body: JSON.stringify(notificationSettings)
                 });
@@ -683,6 +690,7 @@
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
+                        'X-CSRFToken': CSRF_TOKEN,
                     },
                     body: JSON.stringify({data: data})
                 })
@@ -712,7 +720,8 @@
     function confirmReset() {
         if (confirm('Are you sure you want to reset all preferences to default values? This action cannot be undone.')) {
             fetch('{{ url_for("preferences.reset") }}', {
-                method: 'POST'
+                method: 'POST',
+                headers: { 'X-CSRFToken': CSRF_TOKEN }
             })
             .then(response => {
                 if (response.redirected) {
@@ -735,7 +744,8 @@
     // Quick Theme Toggle (from navbar or other places)
     window.toggleThemeQuick = function() {
         fetch('{{ url_for("preferences.toggle_theme") }}', {
-            method: 'POST'
+            method: 'POST',
+            headers: { 'X-CSRFToken': CSRF_TOKEN }
         })
         .then(response => response.json())
         .then(result => {

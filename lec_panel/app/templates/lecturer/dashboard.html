@@ -335,10 +335,12 @@
                             </div>
                             <div class="col-md-3 text-end">
                                 {% if session.state == 'ready_to_start' %}
-                                    <a href="{{ url_for('dashboard.quick_start_session', class_id=session.class_id) }}" 
-                                       class="btn btn-success btn-sm w-100 mb-2">
-                                        <i class="fas fa-play"></i> Start Session
-                                    </a>
+                                    <form method="POST" action="{{ url_for('lecturer_sessions.start_session', session_id=session.session_id) }}">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-success btn-sm w-100 mb-2">
+                                            <i class="fas fa-play"></i> Start Session
+                                        </button>
+                                    </form>
                                 {% elif session.state == 'in_progress' %}
                                     <a href="{{ url_for('lecturer_attendance.live_attendance', session_id=session.session_id) }}" 
                                        class="btn btn-primary btn-sm w-100 mb-2">
@@ -366,10 +368,10 @@
                     <div class="empty-state">
                         <i class="fas fa-calendar-times"></i>
                         <h5>No sessions scheduled for today</h5>
-                        <p>Create a new session or check your timetable</p>
-                        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#quickStartModal">
-                            <i class="fas fa-plus"></i> Quick Start Session
-                        </button>
+                        <p>Sessions are generated from the timetable by your administrator</p>
+                        <a href="{{ url_for('lecturer_sessions.list_sessions') }}" class="btn btn-primary">
+                            <i class="fas fa-calendar"></i> View All Sessions
+                        </a>
                     </div>
                 {% endif %}
             </div>
@@ -513,10 +515,10 @@
                     <i class="fas fa-bolt text-warning me-2"></i>
                     Quick Actions
                 </h4>
-                <button class="quick-action-btn btn btn-primary mb-2" 
-                        data-bs-toggle="modal" data-bs-target="#quickStartModal">
-                    <i class="fas fa-play"></i> Start New Session
-                </button>
+                <a href="{{ url_for('lecturer_sessions.todays_sessions') }}" 
+                   class="quick-action-btn btn btn-primary mb-2">
+                    <i class="fas fa-play"></i> Today's Sessions
+                </a>
                 <a href="{{ url_for('reports.index') }}" 
                    class="quick-action-btn btn btn-outline-primary mb-2">
                     <i class="fas fa-file-alt"></i> Generate Report
@@ -536,44 +538,6 @@
     {% endif %}
 </div>
 
-<!-- Quick Start Modal -->
-<div class="modal fade" id="quickStartModal" tabindex="-1" aria-labelledby="quickStartModalLabel" aria-hidden="true">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="quickStartModalLabel">
-                    <i class="fas fa-play-circle me-2"></i>Quick Start Session
-                </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <div class="modal-body">
-                {% if classes %}
-                <p class="text-muted">Select a class to start attendance session:</p>
-                <div class="list-group">
-                    {% for cls in classes %}
-                    <a href="{{ url_for('dashboard.quick_start_session', class_id=cls.class_id) }}" 
-                       class="list-group-item list-group-item-action">
-                        <div class="d-flex justify-content-between align-items-center">
-                            <div>
-                                <h6 class="mb-0">{{ cls.class_name }}</h6>
-                                <small class="text-muted">{{ cls.course_code }}</small>
-                            </div>
-                            <i class="fas fa-chevron-right"></i>
-                        </div>
-                    </a>
-                    {% endfor %}
-                </div>
-                {% else %}
-                <div class="text-center py-4">
-                    <i class="fas fa-inbox fa-3x text-muted mb-3"></i>
-                    <p class="text-muted">No classes available</p>
-                    <small>Contact your administrator to assign classes</small>
-                </div>
-                {% endif %}
-            </div>
-        </div>
-    </div>
-</div>
 {% endblock %}
 
 {% block extra_js %}

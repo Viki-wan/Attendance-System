@@ -82,7 +82,6 @@ def list_sessions():
     )
 
 
-
 @sessions_bp.route('/upcoming')
 @login_required
 @active_account_required
@@ -184,74 +183,9 @@ def view_session(session_id):
         session=session,
         statistics=statistics,  # Changed from stats to statistics
         expected_students=expected_students,
-        dismissal=dismissal
+        dismissal=dismissal,
+        correction=session_service.correction_window_status(session)
     )
-
-
-# ==================== SESSION CREATION ====================
-
-
-@sessions_bp.route('/bulk-create', methods=['GET', 'POST'])
-@login_required
-@active_account_required
-def bulk_create_sessions():
-    """Auto-generate sessions from timetable for current semester"""
-    if request.method == 'GET':
-        # Get instructor's classes for current semester
-        instructor_classes = session_service.get_instructor_classes_for_current_semester(
-            current_user.instructor_id
-        )
-        
-        current_semester = session_service.get_current_semester()
-        is_in_semester = session_service.is_in_semester()
-        
-        return render_template(
-            'lecturer/bulk_create_sessions.html',
-            instructor_classes=instructor_classes,
-            current_semester=current_semester,
-            is_in_semester=is_in_semester
-        )
-    
-    # POST - Generate sessions
-    start_date = request.form.get('start_date')
-    end_date = request.form.get('end_date')
-    class_id = request.form.get('class_id')  # Optional - None = all classes
-    
-    if not start_date or not end_date:
-        flash('Start and end dates are required', 'error')
-        return redirect(url_for('lecturer_sessions.bulk_create_sessions'))
-    
-    # Parse dates
-    try:
-        start = datetime.strptime(start_date, '%Y-%m-%d')
-        end = datetime.strptime(end_date, '%Y-%m-%d')
-    except ValueError:
-        flash('Invalid date format', 'error')
-        return redirect(url_for('lecturer_sessions.bulk_create_sessions'))
-    
-    # Validate dates are in active semester periods
-    if not session_service.is_in_semester(start) or not session_service.is_in_semester(end):
-        flash('Date range includes holiday period (May-August). Sessions will only be created for active semester periods.', 'warning')
-    
-    # Generate sessions (will automatically skip holiday periods)
-    created_count, errors = session_service.create_sessions_from_timetable(
-        start_date=start,
-        end_date=end,
-        class_id=class_id if class_id else None,
-        instructor_id=current_user.instructor_id
-    )
-    
-    if created_count > 0:
-        flash(f'Successfully created {created_count} sessions', 'success')
-    
-    if errors:
-        for error in errors[:5]:  # Show first 5 errors
-            flash(error, 'warning')
-    
-    if created_count == 0 and not errors:
-        flash('No sessions were created. Check your timetable and date range.', 'info')
-    
-    return redirect(url_for('lecturer_sessions.list_sessions'))
 
 
 # ==================== SESSION LIFECYCLE ====================
@@ -299,147 +233,47 @@ def end_session(session_id):
     return redirect(url_for('lecturer_sessions.view_session', session_id=session_id))
 
 
-
 @sessions_bp.route('/<int:session_id>/dismiss', methods=['GET', 'POST'])
 @login_required
 @active_account_required
 @owns_session
 def dismiss_session(session_id):
-    """Dismiss/cancel a session with optional rescheduling"""
-    if request.method == 'GET':
-        session = session_service.get_session_by_id(session_id)
-        if not session:
-            flash('Session not found', 'error')
-            return redirect(url_for('lecturer_sessions.list_sessions'))
-        
-        # Get suggested reschedule dates
-        suggestions = session_service.suggest_reschedule_dates(session_id)
-        
-        return render_template(
-            'lecturer/dismiss_session.html',
-            session=session,
-            suggestions=suggestions
-        )
-    
-    # POST - Process dismissal
-    reason = request.form.get('reason')
-    reschedule_date = request.form.get('reschedule_date')
-    reschedule_time = request.form.get('reschedule_time')
-    
-    if not reason:
-        flash('Reason is required', 'error')
-        return redirect(url_for('lecturer_sessions.dismiss_session', session_id=session_id))
-    
-    # Convert time format
-    if reschedule_time and len(reschedule_time) == 5:
-        reschedule_time += ':00'
-    
-    success, message = session_service.dismiss_session(
-        session_id=session_id,
-        instructor_id=current_user.instructor_id,
-        reason=reason,
-        reschedule_date=reschedule_date if reschedule_date else None,
-        reschedule_time=reschedule_time if reschedule_time else None
-    )
-    
-    flash(message, 'success' if success else 'error')
-    return redirect(url_for('lecturer_sessions.list_sessions'))
+    """
+    Dismiss a scheduled session the lecturer cannot hold.
 
-
-@sessions_bp.route('/<int:session_id>/update', methods=['GET', 'POST'])
-@login_required
-@active_account_required
-@owns_session
-def update_session(session_id):
-    """Update session details"""
+    Lecturers cannot reschedule from here. A make-up time is agreed outside
+    the system with the class representative, and the admin owns the
+    timetable. Only sessions that are still 'scheduled' can be dismissed.
+    """
     session = session_service.get_session_by_id(session_id)
     if not session:
         flash('Session not found', 'error')
         return redirect(url_for('lecturer_sessions.list_sessions'))
-    
-    if session.status in ['completed', 'cancelled']:
-        flash(f'Cannot update {session.status} session', 'error')
+
+    if session.status != 'scheduled':
+        flash(f'Only scheduled sessions can be dismissed (this one is {session.status}).', 'error')
         return redirect(url_for('lecturer_sessions.view_session', session_id=session_id))
-    
+
     if request.method == 'GET':
-        return render_template(
-            'lecturer/update_session.html',
-            session=session
-        )
-    
-    # POST - Update session
-    date = request.form.get('date')
-    start_time = request.form.get('start_time')
-    end_time = request.form.get('end_time')
-    notes = request.form.get('notes')
-    
-    # Convert time format
-    if start_time and len(start_time) == 5:
-        start_time += ':00'
-    if end_time and len(end_time) == 5:
-        end_time += ':00'
-    
-    # Check for conflicts if time/date changed
-    if date != session.date or start_time != session.start_time or end_time != session.end_time:
-        has_conflict, conflict_msg = session_service.check_session_conflicts(
-            class_id=session.class_id,
-            date=date,
-            start_time=start_time,
-            end_time=end_time,
-            instructor_id=current_user.instructor_id,
-            exclude_session_id=session_id
-        )
-        
-        if has_conflict:
-            flash(conflict_msg, 'error')
-            return redirect(url_for('lecturer_sessions.update_session', session_id=session_id))
-    
-    # Update session
-    session.date = date
-    session.start_time = start_time
-    session.end_time = end_time
-    if notes:
-        session.session_notes = notes
-    
-    try:
-        from app import db
-        db.session.commit()
-        flash('Session updated successfully', 'success')
-        return redirect(url_for('lecturer_sessions.view_session', session_id=session_id))
-    except Exception as e:
-        db.session.rollback()
-        flash('Failed to update session', 'error')
-        return redirect(url_for('lecturer_sessions.update_session', session_id=session_id))
+        return render_template('lecturer/dismiss_session.html', session=session)
 
+    # POST - Process dismissal
+    reason = (request.form.get('reason') or '').strip()
+    notes = (request.form.get('notes') or '').strip()
 
-@sessions_bp.route('/<int:session_id>/delete', methods=['POST'])
-@login_required
-@active_account_required
-@owns_session
-def delete_session(session_id):
-    """Delete a session (soft delete - mark as cancelled)"""
-    session = session_service.get_session_by_id(session_id)
-    if not session:
-        return jsonify(error_response('Session not found')), 404
-    
-    if session.status in ['ongoing', 'completed']:
-        return jsonify(error_response(f'Cannot delete {session.status} session')), 400
-    
-    # Mark as cancelled
-    session.status = 'cancelled'
-    
-    try:
-        from app import db
-        db.session.commit()
-        
-        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-            return jsonify(success_response(message='Session cancelled successfully'))
-        
-        flash('Session cancelled successfully', 'success')
-        return redirect(url_for('lecturer_sessions.list_sessions'))
-    except Exception as e:
-        db.session.rollback()
-        return jsonify(error_response('Failed to cancel session')), 500
+    if not reason:
+        flash('Reason is required', 'error')
+        return redirect(url_for('lecturer_sessions.dismiss_session', session_id=session_id))
+
+    success, message = session_service.dismiss_session(
+        session_id=session_id,
+        instructor_id=current_user.instructor_id,
+        reason=reason,
+        notes=notes or None
+    )
+
+    flash(message, 'success' if success else 'error')
+    return redirect(url_for('lecturer_sessions.list_sessions'))
 
 
 # ==================== API ENDPOINTS ====================
@@ -472,54 +306,6 @@ def get_expected_students(session_id):
     """Get expected students list (AJAX endpoint)"""
     students = session_service.get_expected_students(session_id)
     return jsonify(success_response(data=students))
-
-
-@sessions_bp.route('/api/<int:session_id>/reschedule-suggestions', methods=['GET'])
-@login_required
-@active_account_required
-@owns_session
-def get_reschedule_suggestions(session_id):
-    """Get suggested reschedule dates (AJAX endpoint)"""
-    days_ahead = request.args.get('days', 14, type=int)
-    suggestions = session_service.suggest_reschedule_dates(session_id, days_ahead)
-    return jsonify(success_response(data=suggestions))
-
-
-@sessions_bp.route('/api/check-conflict', methods=['POST'])
-@login_required
-@active_account_required
-def check_conflict():
-    """Check for session conflicts (AJAX endpoint for form validation)"""
-    data = request.get_json()
-    
-    class_id = data.get('class_id')
-    date = data.get('date')
-    start_time = data.get('start_time')
-    end_time = data.get('end_time')
-    exclude_session_id = data.get('exclude_session_id')
-    
-    if not all([class_id, date, start_time, end_time]):
-        return jsonify(error_response('Missing required fields')), 400
-    
-    # Convert time format
-    if len(start_time) == 5:
-        start_time += ':00'
-    if len(end_time) == 5:
-        end_time += ':00'
-    
-    has_conflict, message = session_service.check_session_conflicts(
-        class_id=class_id,
-        date=date,
-        start_time=start_time,
-        end_time=end_time,
-        instructor_id=current_user.instructor_id,
-        exclude_session_id=exclude_session_id
-    )
-    
-    return jsonify(success_response(data={
-        'has_conflict': has_conflict,
-        'message': message
-    }))
 
 
 # ==================== ERROR HANDLERS ====================

@@ -245,50 +245,6 @@
         margin-right: 20px;
     }
     
-    /* Recognition Status */
-    .recognition-status {
-        display: inline-block;
-        padding: 8px 16px;
-        border-radius: 20px;
-        font-weight: 600;
-        transition: all 0.3s ease;
-    }
-    
-    .recognition-status.active {
-        background: linear-gradient(135deg, #28a745 0%, #20c997 100%);
-        color: white;
-        animation: pulse 2s infinite;
-        box-shadow: 0 4px 15px rgba(40, 167, 69, 0.4);
-    }
-    
-    .recognition-status.inactive {
-        background: #6c757d;
-        color: white;
-    }
-    
-    @keyframes pulse {
-        0%, 100% { opacity: 1; transform: scale(1); }
-        50% { opacity: 0.85; transform: scale(1.05); }
-    }
-    
-    /* Animation */
-    .counter-bump {
-        animation: bump 0.6s ease;
-    }
-    
-    @keyframes bump {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.3); color: #28a745; }
-    }
-    
-    .fade-in {
-        animation: fadeIn 0.5s ease;
-    }
-    
-    @keyframes fadeIn {
-        from { opacity: 0; transform: translateY(-10px); }
-        to { opacity: 1; transform: translateY(0); }
-    }    
     /* Toast Container */
     #toast-container {
         z-index: 11000;
@@ -358,8 +314,6 @@
         <!-- Left Column: Camera Feed & Stats -->
         <div class="col-lg-8 mb-4">
             <!-- Camera Card -->
-            <div class="col-lg-8 mb-4">
-                <!-- Camera Card -->
                 <div class="card shadow-sm">
                     <div class="card-header bg-primary text-white">
                         <div class="d-flex justify-content-between align-items-center">
@@ -426,7 +380,7 @@
                     <div class="row text-center g-0">
                         <div class="col-3">
                             <div class="stat-card bg-white border-end">
-                                <h3 id="recognized-count" class="text-primary">0</h3>
+                                <h3 id="recognized-total" class="text-primary">0</h3>
                                 <p class="text-muted mb-0">Recognized</p>
                             </div>
                         </div>
@@ -528,35 +482,6 @@
                     </div>
                 </div>
             </div>
-
-            <!-- Right Column: Progress & Stats -->
-            <div class="col-lg-4">
-                <!-- Progress Card -->
-                <div class="card shadow-sm mb-3">
-                    <div class="card-header bg-white">
-                        <h6 class="mb-0">
-                            <i class="bi bi-bar-chart-fill text-primary"></i> Attendance Progress
-                        </h6>
-                    </div>
-                    <div class="card-body">
-                        <div class="progress mb-3" style="height: 35px;">
-                            <div id="attendance-progress-bar" 
-                                 class="progress-bar bg-success progress-bar-striped progress-bar-animated" 
-                                 role="progressbar" 
-                                 style="width: 0%"
-                                 aria-valuenow="0" 
-                                 aria-valuemin="0" 
-                                 aria-valuemax="100">
-                                <strong id="progress-text">0/0</strong>
-                            </div>
-                        </div>
-                        
-                        <div class="d-flex justify-content-between align-items-center">
-                            <span class="text-muted">Attendance Rate:</span>
-                            <span class="fs-4 fw-bold text-success" id="attendance-percentage">0%</span>
-                        </div>
-                    </div>
-                </div>
 
             <!-- Attendance Timeline -->
             <div class="card shadow-sm mt-3">
@@ -765,6 +690,7 @@
             </div>
             <form id="end-session-form" method="POST" 
                   action="{{ url_for('lecturer_attendance.end_session', session_id=session.session_id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="modal-body">
                     <div class="alert alert-warning">
                         <i class="bi bi-exclamation-triangle-fill"></i>
@@ -857,8 +783,6 @@
 <script src="{{ url_for('static', filename='js/face_overlay_handler.js') }}"></script>
 <script src="{{ url_for('static', filename='js/attendance_realtime.js') }}"></script>
 <script src="{{ url_for('static', filename='js/progress_tracker.js') }}"></script>
-<!-- Diagnostic Script - Remove after fixing -->
-<script src="{{ url_for('static', filename='js/diagnostics.js') }}"></script>
 
 <script>
 // Global variables
@@ -870,6 +794,30 @@ window.recognitionActive = false;
 window.sessionStartTime = new Date();
 
 const SESSION_ID = {{ session.session_id }};
+const CSRF_TOKEN = '{{ csrf_token() }}';
+
+// Every same-origin state-changing fetch on this page (this script and the
+// handler scripts it loads) carries the CSRF token; without it Flask-WTF
+// answers 400 and the action fails silently.
+(function () {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+        init = init || {};
+        const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+        const method = String(init.method || (isRequest ? input.method : 'GET')).toUpperCase();
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+            const url = isRequest ? input.url : String(input);
+            const sameOrigin = (url.startsWith('/') && !url.startsWith('//')) ||
+                               url.startsWith(window.location.origin);
+            if (sameOrigin) {
+                const headers = new Headers(init.headers || (isRequest ? input.headers : undefined));
+                if (!headers.has('X-CSRFToken')) headers.set('X-CSRFToken', CSRF_TOKEN);
+                init.headers = headers;
+            }
+        }
+        return nativeFetch(input, init);
+    };
+})();
 const USER_ID = '{{ current_user.instructor_id }}';
 const CLASS_ID = '{{ session.class_id }}';
 // ========== Wait for all scripts to load ==========
@@ -981,8 +929,23 @@ async function initializeComponents() {
         
         // 4. Initialize ProgressTracker
         console.log('Initializing ProgressTracker...');
-        window.progressTracker = new ProgressTracker(SESSION_ID);
+        window.progressTracker = new ProgressTracker(SESSION_ID, window.attendanceHandler.socket);
         console.log('✅ ProgressTracker initialized:', window.progressTracker);
+        
+        // Page-level wiring that needs the live instances (these used to run at
+        // page load, when the instances were still null, so they never took effect).
+        window.cameraHandler.onFrame = updateFPS;
+        window.attendanceHandler.socket.on('student_recognized', (data) => {
+            ['recognized-count', 'recognized-total'].forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.textContent = (parseInt(el.textContent) || 0) + 1;
+                el.classList.add('counter-bump');
+                setTimeout(() => el.classList.remove('counter-bump'), 600);
+            });
+            const feedEmpty = document.querySelector('#recent-recognitions-feed .empty-state');
+            if (feedEmpty) feedEmpty.remove();
+        });
         
         // 5. Verify all instances exist
         if (!window.cameraHandler) throw new Error('CameraHandler instance not created');
@@ -1130,7 +1093,7 @@ function initializeEventListeners() {
     if (clearFeedBtn) clearFeedBtn.addEventListener('click', clearRecognitionsFeed);
     if (endSessionForm) endSessionForm.addEventListener('submit', handleEndSession);
     
-    console.log('âœ… Event listeners initialized');
+    console.log('✅ Event listeners initialized');
 }
 
 // ========== Camera Functions ==========
@@ -1334,17 +1297,18 @@ async function handleManualMark(event) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 student_id: studentId,
-                status: status,
-                method: 'manual'
+                status: status
             })
         });
         
         const data = await response.json();
         
         if (data.success) {
+            const payload = data.data || data;
+            const studentName = payload.student_name || studentId;
             updateStudentStatus(studentId, status);
-            showToast(`${data.student_name} marked as ${status}`, 'success');
-            addTimelineEvent(data.student_name, status, 'manual');
+            showToast(`${studentName} marked as ${status}`, 'success');
+            addTimelineEvent(studentName, status, 'manual');
         } else {
             showToast(data.message || 'Failed to mark attendance', 'error');
         }
@@ -1391,10 +1355,9 @@ async function markAllPresent() {
     if (!confirm('Are you sure you want to mark all students as Present?')) return;
     
     try {
-        const response = await fetch(`/lecturer/attendance/bulk-mark/${SESSION_ID}`, {
+        const response = await fetch(`/lecturer/attendance/${SESSION_ID}/mark-all-present`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: 'Present', method: 'bulk_manual' })
+            headers: { 'Content-Type': 'application/json' }
         });
         
         const data = await response.json();
@@ -1403,7 +1366,8 @@ async function markAllPresent() {
             document.querySelectorAll('.student-item').forEach(item => {
                 updateStudentStatus(item.dataset.studentId, 'Present');
             });
-            showToast(`${data.count} students marked as Present`, 'success');
+            const payload = data.data || data;
+            showToast(`${payload.count} students marked as Present`, 'success');
             if (progressTracker) progressTracker.refresh();
         } else {
             showToast(data.message || 'Failed to mark all present', 'error');
@@ -1418,7 +1382,7 @@ async function markUnmarkedAbsent() {
     if (!confirm('Mark all unmarked students as Absent?')) return;
     
     try {
-        const response = await fetch(`/lecturer/attendance/mark-unmarked-absent/${SESSION_ID}`, {
+        const response = await fetch(`/lecturer/attendance/${SESSION_ID}/mark-unmarked-absent`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' }
         });
@@ -1429,7 +1393,8 @@ async function markUnmarkedAbsent() {
             document.querySelectorAll('.student-item[data-status="Absent"]').forEach(item => {
                 updateStudentStatus(item.dataset.studentId, 'Absent');
             });
-            showToast(`${data.count} students marked as Absent`, 'info');
+            const payload = data.data || data;
+            showToast(`${payload.count} students marked as Absent`, 'info');
             if (progressTracker) progressTracker.refresh();
         } else {
             showToast(data.message || 'Failed to mark unmarked absent', 'error');
@@ -1505,7 +1470,8 @@ async function syncData() {
         if (data.success) {
             showToast('Data synchronized successfully', 'success');
             if (progressTracker) progressTracker.refresh();
-            updateStats(data.stats);
+            const payload = data.data || data;
+            updateStats(payload.stats || payload);
         } else {
             showToast('Failed to sync data', 'error');
         }
@@ -1520,7 +1486,7 @@ async function syncData() {
 
 async function exportCSV() {
     try {
-        const response = await fetch(`/lecturer/attendance/export/${SESSION_ID}?format=csv`);
+        const response = await fetch(`/lecturer/attendance/${SESSION_ID}/export?format=csv`);
         
         if (response.ok) {
             const blob = await response.blob();
@@ -1552,7 +1518,7 @@ function showEndSessionModal() {
     document.getElementById('final-absent').textContent = 
         document.getElementById('absent-count').textContent;
     document.getElementById('final-rate').textContent = 
-        document.getElementById('attendance-percentage').textContent + '%';
+        document.getElementById('attendance-percentage').textContent.trim().replace(/%+$/, '') + '%';
     
     const modal = new bootstrap.Modal(document.getElementById('endSessionModal'));
     modal.show();
@@ -1570,7 +1536,7 @@ async function handleEndSession(event) {
         submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Ending...';
         
         if (recognitionActive) stopRecognition();
-        if (cameraHandler && cameraHandler.isActive()) stopCamera();
+        if (cameraHandler && cameraHandler.isActive) stopCamera();
         
         form.submit();
     } catch (error) {
@@ -1614,7 +1580,7 @@ function updateStats(stats) {
     progressBar.setAttribute('aria-valuenow', marked);
     
     document.getElementById('progress-text').textContent = `${marked}/${stats.total_expected}`;
-    document.getElementById('attendance-percentage').textContent = stats.attendance_rate;
+    document.getElementById('attendance-percentage').textContent = stats.attendance_rate + '%';
     
     document.getElementById('present-count').classList.add('counter-bump');
     setTimeout(() => {
@@ -1666,86 +1632,6 @@ function showToast(message, type = 'info') {
     toast.addEventListener('hidden.bs.toast', () => {
         toast.remove();
     });
-}
-
-// ========== Event Listeners for Real-time Updates ==========
-
-if (typeof io !== 'undefined' && attendanceHandler) {
-    attendanceHandler.on('attendance_marked', (data) => {
-        updateStudentStatus(data.student_id, data.status);
-        addTimelineEvent(data.student_name, data.status, data.method);
-        addRecognitionToFeed(data);
-        updateStats(data.stats);
-        showToast(`${data.student_name} marked as ${data.status}`, 'success');
-    });
-    
-    attendanceHandler.on('student_recognized', (data) => {
-        const studentItem = document.querySelector(`[data-student-id="${data.student_id}"]`);
-        if (studentItem) {
-            studentItem.classList.add('fade-in');
-            setTimeout(() => studentItem.classList.remove('fade-in'), 500);
-        }
-        
-        const recognizedCount = document.getElementById('recognized-count');
-        recognizedCount.textContent = parseInt(recognizedCount.textContent) + 1;
-        recognizedCount.classList.add('counter-bump');
-        setTimeout(() => recognizedCount.classList.remove('counter-bump'), 600);
-    });
-    
-    attendanceHandler.on('unknown_face', (data) => {
-        showToast('Unknown face detected', 'warning');
-    });
-}
-
-function addRecognitionToFeed(data) {
-    const feed = document.getElementById('recent-recognitions-feed');
-    const emptyState = feed.querySelector('.empty-state');
-    if (emptyState) emptyState.remove();
-    
-    const item = document.createElement('div');
-    item.className = 'list-group-item recognition-item new slide-in';
-    
-    const time = new Date().toLocaleTimeString('en-US', { 
-        hour: '2-digit', 
-        minute: '2-digit',
-        second: '2-digit'
-    });
-    
-    const confidence = data.confidence_score 
-        ? Math.round(data.confidence_score * 100) 
-        : 0;
-    
-    // Use SVG avatar if image path is missing or invalid
-    const imageSrc = data.image_path && data.image_path !== '' && !data.image_path.includes('default-avatar')
-        ? data.image_path 
-        : getDefaultAvatar(data.student_name);
-    
-    item.innerHTML = `
-        <div class="d-flex align-items-center">
-            <img src="${imageSrc}" 
-                 alt="${data.student_name}"
-                 class="rounded-circle me-3"
-                 style="width: 40px; height: 40px; object-fit: cover;"
-                 onerror="this.src='${getDefaultAvatar(data.student_name)}'; this.onerror=null;">
-            <div class="flex-grow-1">
-                <strong>${data.student_name}</strong>
-                <div class="small text-muted">
-                    <i class="bi bi-shield-check"></i> ${confidence}% confidence
-                </div>
-            </div>
-            <div class="text-end">
-                <span class="badge bg-${data.status === 'Present' ? 'success' : 'warning'}">${data.status}</span>
-                <div class="small text-muted">${time}</div>
-            </div>
-        </div>
-    `;
-    
-    feed.insertBefore(item, feed.firstChild);
-    
-    setTimeout(() => item.classList.remove('new'), 2000);
-    
-    const items = feed.querySelectorAll('.recognition-item');
-    if (items.length > 20) items[items.length - 1].remove();
 }
 
 // ========== Keyboard Shortcuts ==========
@@ -1820,28 +1706,6 @@ document.getElementById('stop-camera-btn').addEventListener('click', () => {
     disableAutoRefresh();
 });
 
-// ========== Diagnostic Check ==========
-// Run this in console to verify everything loaded:
-window.diagnostics = function() {
-    console.log('=== DIAGNOSTICS ===');
-    console.log('CameraHandler:', typeof CameraHandler);
-    console.log('AttendanceRealtimeHandler:', typeof AttendanceRealtimeHandler);
-    console.log('ProgressTracker:', typeof ProgressTracker);
-    console.log('Socket.io:', typeof io);
-    console.log('cameraHandler instance:', cameraHandler);
-    console.log('attendanceHandler instance:', attendanceHandler);
-    console.log('progressTracker instance:', progressTracker);
-    console.log('Start button:', document.getElementById('start-camera-btn'));
-    console.log('==================');
-};
-
-// Auto-run diagnostics after 2 seconds
-setTimeout(() => {
-    if (typeof window.diagnostics === 'function') {
-        window.diagnostics();
-    }
-}, 2000);
-
 // ========== Performance Monitoring ==========
 
 let frameCount = 0;
@@ -1858,10 +1722,6 @@ function updateFPS() {
         frameCount = 0;
         lastFpsUpdate = now;
     }
-}
-
-if (cameraHandler) {
-    cameraHandler.onFrame = updateFPS;
 }
 
 </script>

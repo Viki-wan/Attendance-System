@@ -41,7 +41,7 @@
                                 <tr>
                                     <td>
                                         <small class="text-muted">
-                                            {{ format_datetime(activity.timestamp) }}
+                                            {{ activity.timestamp|local_datetime('%Y-%m-%d %H:%M:%S') }}
                                         </small>
                                     </td>
                                     <td>

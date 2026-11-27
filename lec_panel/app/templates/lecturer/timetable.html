@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+
+{% block title %}My Timetable{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4">
+    <!-- Header -->
+    <div class="row mb-3">
+        <div class="col-md-8">
+            <h2><i class="bi bi-calendar-week"></i> My Timetable</h2>
+            <p class="text-muted mb-0">
+                Your weekly classes for Semester {{ semester }}{% if semester == campus_semester %} (current){% endif %}.
+                The timetable is managed by the administrator; contact them to request a change.
+            </p>
+        </div>
+        <div class="col-md-4 text-md-end mt-2 mt-md-0">
+            <div class="btn-group" role="group" aria-label="Semester">
+                <a href="{{ url_for('timetable.index', semester=1) }}"
+                   class="btn btn-outline-secondary {% if semester == 1 %}active{% endif %}">Semester 1</a>
+                <a href="{{ url_for('timetable.index', semester=2) }}"
+                   class="btn btn-outline-secondary {% if semester == 2 %}active{% endif %}">Semester 2</a>
+            </div>
+        </div>
+    </div>
+
+    {% if week.empty %}
+    <div class="card"><div class="card-body text-center py-5 text-muted">
+        <i class="bi bi-calendar-x" style="font-size: 2.5rem; opacity: 0.5;"></i>
+        <p class="mt-3 mb-0">No timetable entries for Semester {{ semester }}.</p>
+    </div></div>
+    {% else %}
+    <p class="text-muted small mb-2">
+        {{ entries|length }} slot{{ '' if entries|length == 1 else 's' }}
+        across {{ class_count }} class{{ '' if class_count == 1 else 'es' }}
+    </p>
+    <div class="card">
+        <div class="card-body p-0">
+            <div class="tt-scroll">
+                <div class="tt-cal" style="--tt-days: {{ week.days|length }}; --tt-height: {{ week.height_px }}px; --tt-hour: {{ week.hour_px }}px;">
+                    <div class="tt-head">
+                        <div></div>
+                        {% for d in week.days %}<div class="tt-dayhead">{{ d.name }}</div>{% endfor %}
+                    </div>
+                    <div class="tt-body">
+                        <div class="tt-times">
+                            {% for h in week.hours %}<div>{{ '%02d:00' % h }}</div>{% endfor %}
+                        </div>
+                        {% for d in week.days %}
+                        <div class="tt-col">
+                            {% for it in d.blocks %}
+                            {% set e = it.entry %}
+                            <div class="tt-event"
+                                 style="top: {{ it.top }}%; height: {{ it.height }}%; left: {{ it.left }}%; width: {{ it.width }}%;"
+                                 title="{{ e.class_id }} - {{ e.class_name }}
+{{ e.day_name }} {{ e.start_time }}-{{ e.end_time }}
+{{ e.course_code }}, Year {{ e.year }}">
+                                {% if it.compact %}
+                                <div class="tt-ev-line"><strong>{{ e.class_id }}</strong> <span class="tt-ev-time">{{ e.start_time }}&ndash;{{ e.end_time }}</span></div>
+                                {% else %}
+                                <div class="tt-ev-line"><strong>{{ e.class_id }}</strong></div>
+                                <div class="tt-ev-line tt-ev-time">{{ e.start_time }}&ndash;{{ e.end_time }}</div>
+                                <div class="tt-ev-line">{{ e.class_name }}</div>
+                                <div class="tt-ev-line tt-ev-lec">{{ e.course_code }} &middot; Year {{ e.year }}</div>
+                                {% endif %}
+                            </div>
+                            {% endfor %}
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<style>
+    .tt-cal { --tt-hour: 56px; min-width: 760px; }
+    .tt-head, .tt-body {
+        display: grid;
+        grid-template-columns: 52px repeat(var(--tt-days), minmax(0, 1fr));
+    }
+    .tt-head {
+        background: var(--bs-body-bg, #fff);
+        border-bottom: 1px solid var(--bs-border-color, #dee2e6);
+    }
+    .tt-dayhead { padding: .55rem .5rem; font-weight: 600; text-align: center;
+                  border-left: 1px solid var(--bs-border-color, #dee2e6); }
+    .tt-times > div { height: var(--tt-hour); padding: 2px 6px 0 0; text-align: right;
+                      font-size: .72rem; color: var(--bs-secondary-color, #6c757d); }
+    .tt-col {
+        position: relative; height: var(--tt-height);
+        border-left: 1px solid var(--bs-border-color, #dee2e6);
+        background-image: repeating-linear-gradient(
+            to bottom, transparent 0, transparent calc(var(--tt-hour) - 1px),
+            var(--bs-border-color, #dee2e6) calc(var(--tt-hour) - 1px), var(--bs-border-color, #dee2e6) var(--tt-hour));
+    }
+    .tt-event {
+        position: absolute; box-sizing: border-box; overflow: hidden;
+        padding: 3px 6px; border-radius: 5px; font-size: .78rem; line-height: 1.25;
+        color: #052c65; background: #e7f1ff;
+        border: 1px solid rgba(13,110,253,.25); border-left: 4px solid #0d6efd;
+        outline: 1px solid #fff;
+    }
+    .tt-event:hover { z-index: 5; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+    .tt-ev-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tt-ev-time { font-weight: 400; opacity: .8; }
+    .tt-ev-lec { opacity: .75; font-size: .72rem; }
+    @media (max-width: 991.98px) { .tt-scroll { overflow-x: auto; } }
+</style>
+{% endblock %}

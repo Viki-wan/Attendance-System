@@ -149,8 +149,8 @@ class AuthService:
     
     @staticmethod
     def log_activity(user_id, user_type, activity_type, description):
-        """Public wrapper for logging activity"""
-        return AuthService._log_activity(user_id, activity_type, description)
+        """Public wrapper for logging activity (user_type is passed on: 'instructor' or 'admin')"""
+        return AuthService._log_activity(user_id, activity_type, description, user_type=user_type)
     
     @staticmethod
     def create_instructor(instructor_id, instructor_name, phone, email=None, faculty=None, created_by_admin=True):

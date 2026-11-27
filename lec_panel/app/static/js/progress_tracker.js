@@ -1,7 +1,10 @@
 class ProgressTracker {
-    constructor(sessionId) {
+    constructor(sessionId, socket) {
         this.sessionId = sessionId;
-        this.socket = io();
+        // Use the realtime handler's socket: that one has joined the session room, so the
+        // session_progress / attendance_marked events reach this tracker. A socket of its
+        // own never joins the room and receives nothing.
+        this.socket = socket || io();
         this.chart = null;
         
         // Delayed initialization to ensure DOM is ready
@@ -114,13 +117,13 @@ class ProgressTracker {
         this.updateCounter('total-count', total);
         
         // Update progress bar
-        const attendanceRate = data.attendance_rate || 0;
+        const attendanceRate = Number(data.attendance_rate) || 0;
         this.updateProgressBar(attendanceRate);
         
         // Update percentage text
         const percentageElement = document.getElementById('attendance-percentage');
         if (percentageElement) {
-            percentageElement.textContent = attendanceRate.toFixed(1);
+            percentageElement.textContent = `${attendanceRate.toFixed(1)}%`;
         }
         
         // Update progress text
@@ -269,8 +272,11 @@ class ProgressTracker {
             const response = await fetch(`/lecturer/attendance/${this.sessionId}/sync`);
             const data = await response.json();
             
-            if (data.success && data.stats) {
-                this.updateAllMetrics(data.stats);
+            // The route answers success_response(data=stats): stats are under data.data
+            const payload = data.data || data;
+            const stats = payload.stats || payload;
+            if (data.success && stats) {
+                this.updateAllMetrics(stats);
             }
         } catch (error) {
             console.error('Failed to refresh statistics:', error);

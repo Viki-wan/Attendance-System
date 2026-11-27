@@ -3,8 +3,7 @@ class AttendanceRealtimeHandler {
         this.sessionId = sessionId;
         this.userId = userId;
         this.socket = io({
-            transports: ['websocket'],
-            upgrade: false,
+            transports: ['websocket', 'polling'],
             reconnection: true,
             reconnectionDelay: 1000,
             reconnectionAttempts: 5
@@ -17,8 +16,31 @@ class AttendanceRealtimeHandler {
         this.recognitionFPS = 2; // Process 2 frames per second
         this.frameNumber = 0; // Track frame numbers for debugging
         
+        // One frame at a time: the next frame is sent when the result of the last one has
+        // arrived (or after frameTimeoutMs). Celery in the worker is slower than 2 FPS, and
+        // without this the queue would grow and the boxes would lag further and further.
+        this.frameInFlight = false;
+        this.frameSentAt = 0;
+        // Face recognition on this machine can take several seconds per frame, so the
+        // wait must be longer than that; a frame only counts as lost after this long.
+        this.frameTimeoutMs = 15000;
+        this.consecutiveTimeouts = 0;
+        this.resultsReceived = 0;       // results seen since recognition started
+        this.lastLatencyMs = 0;
+        this.recentToasts = {};
+        this.overlayHandler = null;
+        
+        // Safety net: the rows are re-read from the server every few seconds, so a lost
+        // live event never leaves the list stale
+        this.statusPollMs = 5000;
+        this.statusPollTimer = null;
+        this.statusPolling = false;
+        
         this.initializeSocketHandlers();
         this.initializeUIHandlers();
+        this.ensureOverlayHandler();
+        this.bindOverlayControls();
+        this.startStatusPolling();
         this.joinSession();
         this.startHeartbeat();
     }
@@ -36,17 +58,25 @@ class AttendanceRealtimeHandler {
         this.socket.on('disconnect', () => {
             console.log('❌ Disconnected from server');
             this.showNotification('Disconnected - Reconnecting...', 'warning');
+            this.frameInFlight = false;
+            if (this.overlayHandler) this.overlayHandler.clear();
+        });
+
+        this.socket.on('joined_session', (data) => {
+            console.log('Joined session:', data.session_id);
+            this.requestInitialData();
         });
 
         this.socket.on('error', (data) => {
             console.error('Socket error:', data);
-            this.showNotification(data.message || 'An error occurred', 'error');
+            this.frameInFlight = false;
+            this.showNotificationOnce('error:' + (data.message || ''), data.message || 'An error occurred', 'error');
         });
 
-        // Recognition error events
+        // Recognition error events (the server repeats these for every frame, so show each once)
         this.socket.on('recognition_error', (data) => {
             console.error('Recognition error:', data);
-            this.showNotification(data.message || 'Face recognition error', 'error');
+            this.showNotificationOnce('recognition_error:' + (data.error || ''), data.message || 'Face recognition error', 'error');
         });
 
         // Frame processing events
@@ -55,6 +85,7 @@ class AttendanceRealtimeHandler {
         });
 
         this.socket.on('frame_error', (data) => {
+            this.frameInFlight = false;
             console.error('Frame processing error:', data);
             if (data.frame_number) {
                 console.error(`Error on frame ${data.frame_number}:`, data.message || data.error);
@@ -122,6 +153,7 @@ class AttendanceRealtimeHandler {
 
         this.socket.on('recognition_stopped', (data) => {
             this.isRecognizing = false;
+            this.frameInFlight = false;
             this.updateRecognitionStatus(false);
             this.showNotification('Face recognition stopped', 'info');
             
@@ -161,11 +193,7 @@ class AttendanceRealtimeHandler {
             session_id: this.sessionId,
             user_id: this.userId
         });
-
-        this.socket.on('joined_session', (data) => {
-            console.log('Joined session:', data.session_id);
-            this.requestInitialData();
-        });
+        // The 'joined_session' listener is registered once in initializeSocketHandlers
     }
 
     leaveSession() {
@@ -209,18 +237,11 @@ class AttendanceRealtimeHandler {
         console.log('Starting face recognition...');
         this.isRecognizing = true;
         
-        // Initialize overlay handler if not already created
-        if (!this.overlayHandler) {
-            try {
-                this.overlayHandler = new FaceOverlayHandler(
-                    'camera-canvas',
-                    'recognition-overlay'
-                );
-                console.log('✅ Face overlay handler initialized');
-            } catch (error) {
-                console.error('Failed to initialize overlay handler:', error);
-            }
-        }
+        // Make sure the overlay exists and carries the current page switches
+        this.ensureOverlayHandler();
+        this.frameInFlight = false;
+        this.consecutiveTimeouts = 0;
+        this.resultsReceived = 0;
         
         this.socket.emit('start_recognition', {
             session_id: this.sessionId,
@@ -241,6 +262,7 @@ class AttendanceRealtimeHandler {
         
         console.log('Stopping face recognition...');
         this.isRecognizing = false;
+        this.frameInFlight = false;
         
         if (this.recognitionInterval) {
             clearInterval(this.recognitionInterval);
@@ -288,6 +310,24 @@ class AttendanceRealtimeHandler {
             return;
         }
         
+        // Wait for the result of the previous frame (see frameInFlight above)
+        if (this.frameInFlight) {
+            if (Date.now() - this.frameSentAt < this.frameTimeoutMs) {
+                return;
+            }
+            this.frameInFlight = false;
+            this.consecutiveTimeouts++;
+            // Only claim the worker is missing when NOTHING has ever come back; a slow
+            // answer is not a missing worker.
+            if (this.resultsReceived === 0 && this.consecutiveTimeouts === 2) {
+                this.showNotificationOnce(
+                    'no_worker',
+                    'No answer from face recognition yet. Check that the Celery worker is running.',
+                    'error'
+                );
+            }
+        }
+        
         const frameData = window.cameraHandler.captureFrame();
         
         if (!frameData) {
@@ -299,6 +339,9 @@ class AttendanceRealtimeHandler {
         if (this.frameNumber % 10 === 0) {
             console.log(`Processing frame #${this.frameNumber}...`);
         }
+        
+        this.frameInFlight = true;
+        this.frameSentAt = Date.now();
         
         this.socket.emit('process_frame', {
             session_id: this.sessionId,
@@ -312,28 +355,97 @@ class AttendanceRealtimeHandler {
     // ========== NEW: Face Detection Overlay Handler ==========
     
     handleFaceDetectionOverlay(data) {
+        // A result has arrived: the next frame may be sent
+        if (this.frameInFlight) {
+            this.lastLatencyMs = Date.now() - this.frameSentAt;
+            if (this.frameNumber % 5 === 0) {
+                console.log(`Recognition latency: ${(this.lastLatencyMs / 1000).toFixed(1)} s per frame`);
+            }
+        }
+        this.frameInFlight = false;
+        this.consecutiveTimeouts = 0;
+        this.resultsReceived++;
+        
         if (!this.overlayHandler) return;
         
-        console.log(`Face overlay update: ${data.faces.length} faces detected`);
+        // A result that arrives after recognition was stopped or the camera was closed
+        // belongs to a frame sent earlier: it must not draw boxes on a stopped view
+        if (!this.isRecognizing || !window.cameraHandler || !window.cameraHandler.isActive) {
+            this.overlayHandler.clear();
+            const idleCount = document.getElementById('detected-count');
+            if (idleCount) idleCount.textContent = 0;
+            return;
+        }
         
-        // Update overlay with detected faces
+        const faces = (data && data.faces) || [];
+        
+        // Update overlay with detected faces (an empty list clears the boxes)
         this.overlayHandler.updateFaces(
-            data.faces,
-            data.frame_width,
-            data.frame_height
+            faces,
+            data && data.frame_width,
+            data && data.frame_height
         );
         
         // Update detection counter
         const detectedCount = document.getElementById('detected-count');
         if (detectedCount) {
-            detectedCount.textContent = data.faces.length;
+            detectedCount.textContent = faces.length;
         }
+    }
+
+    /**
+     * Create the overlay handler once; the page switches are applied when it is created.
+     */
+    ensureOverlayHandler() {
+        if (this.overlayHandler) return this.overlayHandler;
+        try {
+            this.overlayHandler = new FaceOverlayHandler('camera-canvas', 'recognition-overlay');
+            this.applyOverlaySettings();
+            console.log('✅ Face overlay handler initialized');
+        } catch (error) {
+            console.error('Failed to initialize overlay handler:', error);
+            this.overlayHandler = null;
+        }
+        return this.overlayHandler;
+    }
+
+    /**
+     * Read the Overlay Settings switches of the page and apply them to the overlay.
+     */
+    applyOverlaySettings() {
+        if (!this.overlayHandler) return;
+        const checked = (id, fallback) => {
+            const el = document.getElementById(id);
+            return el ? el.checked : fallback;
+        };
+        this.overlayHandler.toggleBoundingBoxes(checked('toggle-boxes', true));
+        this.overlayHandler.toggleLabels(checked('toggle-labels', true));
+        this.overlayHandler.toggleConfidence(checked('toggle-confidence', true));
+        this.overlayHandler.toggleAnimation(checked('toggle-animation', true));
+        
+        const schemeIds = { 'color-default': 'default', 'color-neon': 'neon', 'color-minimal': 'minimal' };
+        Object.keys(schemeIds).forEach(id => {
+            const el = document.getElementById(id);
+            if (el && el.checked) this.overlayHandler.setColorScheme(schemeIds[id]);
+        });
+    }
+
+    /**
+     * Wire the Overlay Settings switches and colour radios of the page.
+     */
+    bindOverlayControls() {
+        ['toggle-boxes', 'toggle-labels', 'toggle-confidence', 'toggle-animation',
+         'color-default', 'color-neon', 'color-minimal'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('change', () => this.applyOverlaySettings());
+        });
     }
 
     // ========== Recognition Handlers ==========
     
     handleStudentRecognized(data) {
-        const {student_id, student_name, confidence, status} = data;
+        const {student_id, student_name, confidence} = data;
+        const status = data.status || 'Present';
         
         this.recognizedStudents.add(student_id);
         
@@ -342,7 +454,10 @@ class AttendanceRealtimeHandler {
             'success'
         );
         
-        this.updateStudentStatus(student_id, status);
+        this.updateStudentStatus(student_id, status, {
+            confidence: confidence,
+            time: this.clockTime(data.timestamp)
+        });
         
         this.addToRecentFeed({
             student_name,
@@ -356,13 +471,16 @@ class AttendanceRealtimeHandler {
     handleAttendanceMarked(data) {
         const {student_id, student_name, status, method} = data;
         
-        this.updateStudentStatus(student_id, status);
+        // The row changes at once, from the event itself
+        this.updateStudentStatus(student_id, status, {
+            confidence: data.confidence,
+            time: this.clockTime(data.timestamp)
+        });
         
-        const methodText = method === 'manual' ? '(Manual)' : '(Auto)';
-        this.showNotification(
-            `${student_name} marked as ${status} ${methodText}`,
-            'info'
-        );
+        // An automatic mark already showed a "Recognized" toast; only manual ones need this one
+        if (method === 'manual') {
+            this.showNotification(`${student_name} marked as ${status} (Manual)`, 'info');
+        }
         
         this.requestStats();
     }
@@ -380,34 +498,152 @@ class AttendanceRealtimeHandler {
 
     // ========== UI Updates ==========
     
-    updateStudentStatus(studentId, status) {
-        const studentCard = document.querySelector(
-            `[data-student-id="${studentId}"]`
-        );
+    /**
+     * The list row of a student (the page's .student-item rows). Compared by value, so ids
+     * with slashes or quotes need no escaping.
+     */
+    findStudentRow(studentId) {
+        const id = String(studentId);
+        return Array.from(document.querySelectorAll('.student-item, .student-card'))
+            .find(el => el.dataset && el.dataset.studentId === id) || null;
+    }
+
+    /**
+     * "08:17:45" from an ISO or RFC date string (the server's local clock time); the
+     * browser's own clock when there is none.
+     */
+    clockTime(value) {
+        const match = typeof value === 'string' ? value.match(/(\d{2}:\d{2}:\d{2})/) : null;
+        return match ? match[1] : new Date().toLocaleTimeString([], { hour12: false });
+    }
+
+    /**
+     * Show a student's status in the list at once: row class, data-status (used by the
+     * page's filters and bulk actions), badge, and the "confidence | time" line.
+     * Returns true when the status changed.
+     */
+    updateStudentStatus(studentId, status, details = {}) {
+        const row = this.findStudentRow(studentId);
+        if (!row || !status) return false;
         
-        if (studentCard) {
-            studentCard.classList.remove(
-                'status-present', 
-                'status-absent', 
-                'status-late'
+        const changed = row.dataset.status !== status;
+        row.dataset.status = status;
+        
+        row.classList.remove('status-present', 'status-absent', 'status-late', 'status-excused');
+        row.classList.add(`status-${String(status).toLowerCase()}`);
+        
+        const badge = row.querySelector('.status-badge');
+        if (badge) {
+            const colour = {
+                Present: 'bg-success',
+                Late: 'bg-warning text-dark',
+                Excused: 'bg-info'
+            }[status] || 'bg-secondary';
+            badge.className = `badge status-badge mb-2 ${colour}`;
+            badge.textContent = status;
+        }
+        
+        this.setAttendanceMeta(row, details);
+        
+        if (changed) {
+            row.classList.add('fade-in');
+            setTimeout(() => row.classList.remove('fade-in'), 800);
+        }
+        return changed;
+    }
+
+    /**
+     * The small "<confidence>% | <time>" line under the student's id.
+     */
+    setAttendanceMeta(row, details) {
+        const confidence = typeof details.confidence === 'number' && details.confidence > 0
+            ? `${(details.confidence * 100).toFixed(1)}%` : '';
+        const time = details.time || '';
+        
+        // Dynamic cards (createStudentCard) have a .timestamp element
+        const stamp = row.querySelector('.timestamp');
+        if (stamp && time) stamp.textContent = time;
+        
+        if (!confidence && !time) return;
+        const info = row.querySelector('.flex-grow-1');
+        if (!info) return;
+        
+        let meta = info.querySelector('.attendance-meta') || info.querySelector('.mt-1');
+        if (!meta) {
+            meta = document.createElement('div');
+            info.appendChild(meta);
+        }
+        meta.className = 'mt-1 attendance-meta';
+        const parts = [];
+        if (confidence) parts.push(`<i class="bi bi-shield-check"></i> ${confidence}`);
+        if (time) parts.push(`<i class="bi bi-clock"></i> ${time}`);
+        meta.innerHTML = `<small class="text-muted">${parts.join(' | ')}</small>`;
+    }
+
+    // ========== Status reconcile (safety net) ==========
+
+    startStatusPolling() {
+        if (this.statusPollTimer) return;
+        this.statusPollTimer = setInterval(() => this.reconcileStatuses(), this.statusPollMs);
+    }
+
+    stopStatusPolling() {
+        if (this.statusPollTimer) {
+            clearInterval(this.statusPollTimer);
+            this.statusPollTimer = null;
+        }
+    }
+
+    /**
+     * Re-read every student's status from the server and correct any row (and the counters)
+     * that differs. The live events normally do this first; this catches a lost event.
+     */
+    async reconcileStatuses() {
+        if (this.statusPolling || document.hidden) return;
+        this.statusPolling = true;
+        try {
+            const response = await fetch(
+                `/lecturer/attendance/${this.sessionId}/students-status`,
+                { credentials: 'same-origin', headers: { 'Accept': 'application/json' } }
             );
-            
-            studentCard.classList.add(`status-${status.toLowerCase()}`);
-            
-            const badge = studentCard.querySelector('.status-badge');
-            if (badge) {
-                badge.textContent = status;
-                badge.className = `status-badge badge bg-${
-                    status === 'Present' ? 'success' : 
-                    status === 'Late' ? 'warning' : 
-                    'secondary'
-                }`;
+            if (!response.ok) {
+                this.stopStatusPolling();     // logged out, or the session page is gone
+                return;
             }
+            const body = await response.json();
+            const payload = body.data || body;
+            const students = payload.students || [];
             
-            const timestamp = studentCard.querySelector('.timestamp');
-            if (timestamp) {
-                timestamp.textContent = new Date().toLocaleTimeString();
+            const counts = { Present: 0, Late: 0, Absent: 0, Excused: 0 };
+            students.forEach(s => {
+                const status = s.attendance_status;
+                if (status in counts) counts[status]++;
+                
+                const row = this.findStudentRow(s.student_id);
+                if (row && row.dataset.status !== status) {
+                    this.updateStudentStatus(s.student_id, status, {
+                        confidence: s.confidence_score,
+                        time: s.attendance_time ? this.clockTime(String(s.attendance_time)) : ''
+                    });
+                }
+            });
+            
+            const total = students.length;
+            const stats = {
+                present: counts.Present,
+                late: counts.Late,
+                absent: counts.Absent,
+                total_expected: total,
+                attendance_rate: total > 0 ? ((counts.Present + counts.Late) / total) * 100 : 0
+            };
+            this.updateStatistics(stats);
+            if (window.progressTracker && window.progressTracker.updateAllMetrics) {
+                window.progressTracker.updateAllMetrics(stats);
             }
+        } catch (error) {
+            console.warn('Status reconcile failed:', error);
+        } finally {
+            this.statusPolling = false;
         }
     }
 
@@ -422,7 +658,7 @@ class AttendanceRealtimeHandler {
         if (absentCount) absentCount.textContent = stats.absent || 0;
         if (totalCount) totalCount.textContent = stats.total_expected || 0;
         
-        const rate = stats.attendance_rate || 0;
+        const rate = Number(stats.attendance_rate) || 0;
         const rateElement = document.getElementById('attendance-rate') || 
                            document.getElementById('attendance-percentage');
         if (rateElement) {
@@ -436,7 +672,7 @@ class AttendanceRealtimeHandler {
         
         if (!progressBar) return;
         
-        const rate = stats.attendance_rate || 0;
+        const rate = Number(stats.attendance_rate) || 0;
         
         progressBar.style.width = `${rate}%`;
         progressBar.setAttribute('aria-valuenow', rate);
@@ -636,6 +872,16 @@ class AttendanceRealtimeHandler {
         }
     }
 
+    /**
+     * Show a toast once per key within 15 seconds (the server repeats some errors per frame).
+     */
+    showNotificationOnce(key, message, type = 'info') {
+        const now = Date.now();
+        if (this.recentToasts[key] && now - this.recentToasts[key] < 15000) return;
+        this.recentToasts[key] = now;
+        this.showNotification(message, type);
+    }
+
     showNotification(message, type = 'info') {
         const toast = document.createElement('div');
         toast.className = `toast align-items-center text-white bg-${
@@ -651,11 +897,12 @@ class AttendanceRealtimeHandler {
         
         toast.innerHTML = `
             <div class="d-flex">
-                <div class="toast-body">${message}</div>
+                <div class="toast-body"></div>
                 <button type="button" class="btn-close btn-close-white me-2 m-auto" 
                         data-bs-dismiss="toast"></button>
             </div>
         `;
+        toast.querySelector('.toast-body').textContent = message;
         
         const container = document.getElementById('toast-container');
         if (container) {
