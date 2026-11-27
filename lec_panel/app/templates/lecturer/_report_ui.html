@@ -1,0 +1,89 @@
+{# Shared building blocks for every report page #}
+
+{% macro report_css() %}
+<style>
+.rpt .card { border: 1px solid #e9ecef; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+.rpt .card-header { border-bottom: 1px solid #f1f3f5; border-radius: 12px 12px 0 0 !important; }
+.rpt-title { font-weight: 700; letter-spacing: -.01em; }
+.stat-tile { display:flex; align-items:center; gap:14px; padding:16px 18px; }
+.stat-tile .ico { width:44px; height:44px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:18px; flex:none; }
+.stat-tile .val { font-size:1.6rem; font-weight:700; line-height:1.1; }
+.stat-tile .lbl { font-size:.78rem; color:#6c757d; text-transform:uppercase; letter-spacing:.04em; }
+.tone-primary .ico { background:#e7f0ff; color:#0d6efd; }
+.tone-success .ico { background:#e3f6ec; color:#198754; }
+.tone-warning .ico { background:#fff4d6; color:#b7791f; }
+.tone-danger  .ico { background:#fde8ea; color:#dc3545; }
+.tone-info    .ico { background:#e0f5fa; color:#0aa2c0; }
+.rate-cell { display:flex; align-items:center; gap:8px; min-width:130px; }
+.rate-cell .progress { flex:1; height:8px; border-radius:99px; background:#eef0f2; }
+.rate-cell .pct { font-weight:600; width:52px; text-align:right; font-variant-numeric: tabular-nums; }
+.avatar { width:64px; height:64px; border-radius:50%; background:#0d6efd; color:#fff; display:flex; align-items:center; justify-content:center; font-size:1.4rem; font-weight:700; margin:0 auto; }
+.empty { text-align:center; padding:48px 16px; color:#6c757d; }
+.empty i { font-size:2.5rem; opacity:.35; margin-bottom:10px; display:block; }
+table.dataTable thead th, .rpt table thead th { font-size:.78rem; text-transform:uppercase; letter-spacing:.04em; color:#6c757d; font-weight:600; }
+</style>
+{% endmacro %}
+
+{% macro page_header(title, subtitle, icon, back_url=None, back_label='Back') %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-4">
+    <div>
+        <h2 class="rpt-title mb-1"><i class="fas {{ icon }} text-primary me-2"></i>{{ title }}</h2>
+        <p class="text-muted mb-0">{{ subtitle }}</p>
+    </div>
+    {% if back_url %}
+    <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm"><i class="fas fa-arrow-left me-1"></i>{{ back_label }}</a>
+    {% endif %}
+</div>
+{% endmacro %}
+
+{% macro stat_tile(label, value, icon, tone='primary') %}
+<div class="card h-100 tone-{{ tone }}">
+    <div class="stat-tile">
+        <div class="ico"><i class="fas {{ icon }}"></i></div>
+        <div><div class="val">{{ value }}</div><div class="lbl">{{ label }}</div></div>
+    </div>
+</div>
+{% endmacro %}
+
+{% macro rate_cell(rate) %}
+{% set r = rate or 0 %}
+{% set tone = 'success' if r >= 75 else ('warning' if r >= 50 else 'danger') %}
+<div class="rate-cell" data-order="{{ r }}">
+    <div class="progress"><div class="progress-bar bg-{{ tone }}" role="progressbar" style="width: {{ [r, 100]|min }}%"></div></div>
+    <span class="pct text-{{ tone }}">{{ "%.1f"|format(r) }}%</span>
+</div>
+{% endmacro %}
+
+{# Works for 'Present', 'present', 'LATE' ... #}
+{% macro status_badge(status) %}
+{% set s = (status or 'absent')|lower %}
+{% if s == 'present' %}<span class="badge bg-success">Present</span>
+{% elif s == 'late' %}<span class="badge bg-warning text-dark">Late</span>
+{% elif s == 'excused' %}<span class="badge bg-secondary">Excused</span>
+{% else %}<span class="badge bg-danger">Absent</span>{% endif %}
+{% endmacro %}
+
+{% macro export_menu(pdf_url, excel_url, csv_url, label='Export') %}
+<div class="btn-group">
+    <button type="button" class="btn btn-success btn-sm dropdown-toggle" data-bs-toggle="dropdown">
+        <i class="fas fa-download me-1"></i>{{ label }}
+    </button>
+    <ul class="dropdown-menu dropdown-menu-end">
+        <li><a class="dropdown-item" href="{{ pdf_url }}"><i class="fas fa-file-pdf text-danger me-2"></i>PDF</a></li>
+        <li><a class="dropdown-item" href="{{ excel_url }}"><i class="fas fa-file-excel text-success me-2"></i>Excel</a></li>
+        <li><a class="dropdown-item" href="{{ csv_url }}"><i class="fas fa-file-csv text-info me-2"></i>CSV</a></li>
+    </ul>
+</div>
+{% endmacro %}
+
+{# Call once at the bottom of a page that has a DataTable #}
+{% macro init_table(selector, order_col, order_dir='asc') %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (window.jQuery && jQuery.fn.DataTable && document.querySelector('{{ selector }} tbody tr td:not([colspan])')) {
+        jQuery('{{ selector }}').DataTable({ order: [[{{ order_col }}, '{{ order_dir }}']], pageLength: 25,
+            language: { search: 'Search:', lengthMenu: 'Show _MENU_ rows' } });
+    }
+});
+</script>
+{% endmacro %}

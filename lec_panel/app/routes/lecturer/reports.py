@@ -10,7 +10,7 @@ from app.utils.pdf_generator import PDFGenerator
 from app.utils.excel_generator import ExcelGenerator
 from app.decorators.auth import active_account_required, owns_session, owns_class
 from app.utils.academic_calendar import get_current_semester as campus_semester
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from collections import defaultdict
 import io
 import csv
@@ -22,6 +22,14 @@ reports_bp = Blueprint('reports', __name__, url_prefix='/lecturer/reports')
 report_service = ReportService()
 pdf_generator = PDFGenerator()
 excel_generator = ExcelGenerator()
+
+
+def _parse_date(value):
+    """'YYYY-MM-DD' -> date (None if empty/invalid). SQLite Date columns reject plain strings."""
+    try:
+        return datetime.strptime(value, '%Y-%m-%d').date() if value else None
+    except ValueError:
+        return None
 
 
 def get_current_semester():
@@ -223,7 +231,7 @@ def session_report(session_id):
         'lecturer/report_session.html',
         report_data=report_data,
         page_title='Session Report'
-    )
+    )  # report_session.html now renders the actual session report
 
 
 @reports_bp.route('/session/<int:session_id>/export/<format>')
@@ -673,8 +681,8 @@ def get_class_sessions(class_id):
     """Get all sessions for a class"""
     from app.models import ClassSession
     
-    start_date = request.args.get('start_date')
-    end_date = request.args.get('end_date')
+    start_date = _parse_date(request.args.get('start_date'))
+    end_date = _parse_date(request.args.get('end_date'))
     
     query = ClassSession.query.filter_by(class_id=class_id)
     
@@ -683,7 +691,7 @@ def get_class_sessions(class_id):
     if end_date:
         query = query.filter(ClassSession.date <= end_date)
     
-    sessions = query.order_by(ClassSession.date.desc()).all()
+    sessions = query.order_by(ClassSession.date.desc(), ClassSession.start_time.desc()).all()
     
     return jsonify([{
         'session_id': s.session_id,
@@ -692,7 +700,9 @@ def get_class_sessions(class_id):
         'end_time': s.end_time.strftime('%H:%M') if s.end_time else None,
         'status': s.status,
         'attendance_count': s.attendance_count,
-        'total_students': s.total_students
+        'total_students': s.total_students,
+        'attendance_rate': round(s.attendance_count / s.total_students * 100, 1)
+                           if s.total_students else 0
     } for s in sessions])
 
 
@@ -708,12 +718,13 @@ def get_class_students(class_id):
     if not class_obj:
         return jsonify({'error': 'Class not found'}), 404
     
+    students = sorted(class_obj.students, key=lambda s: ((s.lname or '').lower(), (s.fname or '').lower()))
     return jsonify([{
         'student_id': s.student_id,
-        'fname': s.fname,
-        'lname': s.lname,
+        'fname': s.fname or '',
+        'lname': s.lname or '',
         'email': s.email
-    } for s in class_obj.students])
+    } for s in students])
 
 
 @reports_bp.route('/api/session/<int:session_id>/stats')
