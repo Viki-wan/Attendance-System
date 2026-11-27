@@ -32,6 +32,12 @@ def _parse_date(value):
         return None
 
 
+def _safe_name(value):
+    """Make an ID (e.g. 'S13/56786/24', 'COMP 202') safe for use in a download filename."""
+    import re
+    return re.sub(r'[^A-Za-z0-9._-]+', '_', str(value)).strip('_')
+
+
 def get_current_semester():
     """
     Current campus semester, from the academic calendar the admin maintains
@@ -88,6 +94,60 @@ def organize_classes_by_semester(classes):
                 )
     
     return sorted_structure, current_semester
+
+def build_class_details(classes):
+    """
+    Sessions and students for every class, embedded in the dashboard page so the
+    dropdowns never depend on a background request. Returns {class_id: {...}}.
+    """
+    import logging
+    from sqlalchemy import func
+    from app import db
+    from app.models import ClassSession, Attendance
+
+    details = {c.class_id: {'sessions': [], 'students': []} for c in classes}
+    if not details:
+        return details
+    try:
+        enrolled = {}
+        for c in classes:
+            studs = sorted(c.students, key=lambda s: ((s.lname or '').lower(), (s.fname or '').lower()))
+            enrolled[c.class_id] = len(studs)
+            details[c.class_id]['students'] = [
+                {'student_id': s.student_id, 'name': f"{s.fname or ''} {s.lname or ''}".strip() or s.student_id}
+                for s in studs
+            ]
+
+        sessions = ClassSession.query.filter(
+            ClassSession.class_id.in_(list(details.keys()))
+        ).order_by(ClassSession.date.desc(), ClassSession.start_time.desc()).all()
+
+        counts = {}
+        ids = [s.session_id for s in sessions]
+        for i in range(0, len(ids), 500):          # stay under SQL variable limits
+            rows = db.session.query(
+                Attendance.session_id, func.count(func.distinct(Attendance.student_id))
+            ).filter(
+                Attendance.session_id.in_(ids[i:i + 500]),
+                func.lower(Attendance.status).in_(('present', 'late'))
+            ).group_by(Attendance.session_id).all()
+            counts.update(dict(rows))
+
+        for s in sessions:
+            details[s.class_id]['sessions'].append({
+                'session_id': s.session_id,
+                'date': s.date.isoformat() if s.date else '',
+                'start_time': s.start_time.strftime('%H:%M') if s.start_time else '',
+                'end_time': s.end_time.strftime('%H:%M') if s.end_time else '',
+                'status': s.status or '',
+                'present': counts.get(s.session_id, 0),
+                'total': enrolled.get(s.class_id, 0),
+            })
+    except Exception:
+        logging.getLogger(__name__).exception('Could not pre-load class details for the reports dashboard')
+        return {}          # the page falls back to loading them on demand
+    return details
+
 
 def serialize_class(cls):
     """
@@ -155,6 +215,7 @@ def index():
         'lecturer/reports.html',
         organized_classes=organized_classes,
         organized_classes_json=organized_classes_json,  # Add serialized version
+        class_details_json=build_class_details(all_classes),
         current_semester_classes=current_semester_classes,
         current_semester_classes_json=current_semester_classes_json,  # Add serialized version
         current_semester=current_semester,
@@ -343,7 +404,7 @@ def export_class_report(class_id, format):
         flash('Class not found or access denied', 'error')
         return redirect(url_for('reports.index'))
     
-    filename_base = f"class_report_{class_id}_{datetime.now().strftime('%Y%m%d')}"
+    filename_base = f"class_report_{_safe_name(class_id)}_{datetime.now().strftime('%Y%m%d')}"
     
     if format == 'pdf':
         pdf_content = pdf_generator.generate_class_report(report_data)
@@ -382,7 +443,7 @@ def export_class_report(class_id, format):
 
 # ========== Student Reports ==========
 
-@reports_bp.route('/student/<student_id>/class/<class_id>')
+@reports_bp.route('/student/<path:student_id>/class/<class_id>')
 @login_required
 @active_account_required
 @owns_class
@@ -405,7 +466,7 @@ def student_report(student_id, class_id):
     )
 
 
-@reports_bp.route('/student/<student_id>/class/<class_id>/export/<format>')
+@reports_bp.route('/student/<path:student_id>/class/<class_id>/export/<format>')
 @login_required
 @active_account_required
 @owns_class
@@ -421,7 +482,7 @@ def export_student_report(student_id, class_id, format):
         flash('Student or class not found, or access denied', 'error')
         return redirect(url_for('reports.index'))
     
-    filename_base = f"student_report_{student_id}_{datetime.now().strftime('%Y%m%d')}"
+    filename_base = f"student_report_{_safe_name(student_id)}_{datetime.now().strftime('%Y%m%d')}"
     
     if format == 'pdf':
         pdf_content = pdf_generator.generate_student_report(report_data)

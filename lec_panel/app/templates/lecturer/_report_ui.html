@@ -1,28 +1,7 @@
 {# Shared building blocks for every report page #}
 
-{% macro report_css() %}
-<style>
-.rpt .card { border: 1px solid #e9ecef; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
-.rpt .card-header { border-bottom: 1px solid #f1f3f5; border-radius: 12px 12px 0 0 !important; }
-.rpt-title { font-weight: 700; letter-spacing: -.01em; }
-.stat-tile { display:flex; align-items:center; gap:14px; padding:16px 18px; }
-.stat-tile .ico { width:44px; height:44px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:18px; flex:none; }
-.stat-tile .val { font-size:1.6rem; font-weight:700; line-height:1.1; }
-.stat-tile .lbl { font-size:.78rem; color:#6c757d; text-transform:uppercase; letter-spacing:.04em; }
-.tone-primary .ico { background:#e7f0ff; color:#0d6efd; }
-.tone-success .ico { background:#e3f6ec; color:#198754; }
-.tone-warning .ico { background:#fff4d6; color:#b7791f; }
-.tone-danger  .ico { background:#fde8ea; color:#dc3545; }
-.tone-info    .ico { background:#e0f5fa; color:#0aa2c0; }
-.rate-cell { display:flex; align-items:center; gap:8px; min-width:130px; }
-.rate-cell .progress { flex:1; height:8px; border-radius:99px; background:#eef0f2; }
-.rate-cell .pct { font-weight:600; width:52px; text-align:right; font-variant-numeric: tabular-nums; }
-.avatar { width:64px; height:64px; border-radius:50%; background:#0d6efd; color:#fff; display:flex; align-items:center; justify-content:center; font-size:1.4rem; font-weight:700; margin:0 auto; }
-.empty { text-align:center; padding:48px 16px; color:#6c757d; }
-.empty i { font-size:2.5rem; opacity:.35; margin-bottom:10px; display:block; }
-table.dataTable thead th, .rpt table thead th { font-size:.78rem; text-transform:uppercase; letter-spacing:.04em; color:#6c757d; font-weight:600; }
-</style>
-{% endmacro %}
+{# Styles for these components now live in static/css/app.css (section 7). Kept as a no-op so pages that call it still work. #}
+{% macro report_css() %}{% endmacro %}
 
 {% macro page_header(title, subtitle, icon, back_url=None, back_label='Back') %}
 <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-4">
@@ -57,10 +36,10 @@ table.dataTable thead th, .rpt table thead th { font-size:.78rem; text-transform
 {# Works for 'Present', 'present', 'LATE' ... #}
 {% macro status_badge(status) %}
 {% set s = (status or 'absent')|lower %}
-{% if s == 'present' %}<span class="badge bg-success">Present</span>
-{% elif s == 'late' %}<span class="badge bg-warning text-dark">Late</span>
-{% elif s == 'excused' %}<span class="badge bg-secondary">Excused</span>
-{% else %}<span class="badge bg-danger">Absent</span>{% endif %}
+{% if s == 'present' %}<span class="badge-status badge-present">Present</span>
+{% elif s == 'late' %}<span class="badge-status badge-late">Late</span>
+{% elif s == 'excused' %}<span class="badge-status badge-excused">Excused</span>
+{% else %}<span class="badge-status badge-absent">Absent</span>{% endif %}
 {% endmacro %}
 
 {% macro export_menu(pdf_url, excel_url, csv_url, label='Export') %}
@@ -81,7 +60,7 @@ table.dataTable thead th, .rpt table thead th { font-size:.78rem; text-transform
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     if (window.jQuery && jQuery.fn.DataTable && document.querySelector('{{ selector }} tbody tr td:not([colspan])')) {
-        jQuery('{{ selector }}').DataTable({ order: [[{{ order_col }}, '{{ order_dir }}']], pageLength: 25,
+        jQuery('{{ selector }}').DataTable({ order: [[{{ order_col }}, '{{ order_dir }}']], pageLength: 25, autoWidth: false,
             language: { search: 'Search:', lengthMenu: 'Show _MENU_ rows' } });
     }
 });

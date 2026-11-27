@@ -9,8 +9,9 @@
 <!-- Font Awesome -->
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
 
-<!-- Chart.js for Analytics -->
-<link href="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/Chart.min.css" rel="stylesheet">
+<!-- DataTables (Bootstrap 5 skin) - search, sort and paging for report tables -->
+<link href="https://cdn.datatables.net/1.13.7/css/dataTables.bootstrap5.min.css" rel="stylesheet">
 
-<!-- Custom CSS Variables and Styles -->
-{% include 'partials/_custom_styles.html' %}
+<!-- App stylesheet: variables, Bootstrap theming, navbar, flash messages, report components.
+     Must come AFTER Bootstrap so it can override it. Bump ASSET_VERSION in config to bust the cache. -->
+<link href="{{ url_for('static', filename='css/app.css') }}?v={{ config.get('ASSET_VERSION', '1') }}" rel="stylesheet">

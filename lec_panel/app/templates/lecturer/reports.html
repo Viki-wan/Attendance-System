@@ -6,20 +6,20 @@
 {% block content %}
 {{ report_css() }}
 <div class="container-fluid py-4 rpt">
+    <div class="rpt-note rpt-note-danger d-none mb-3" id="jsError"></div>
     {{ page_header('Reports & Analytics', 'Pick a class, then choose the report you want.', 'fa-chart-bar') }}
 
     <div class="row g-4">
-        <!-- ============ Left: the guided flow ============ -->
         <div class="col-lg-8">
 
-            <!-- Step 1: class -->
+            <!-- Step 1 -->
             <div class="card mb-4">
                 <div class="card-header bg-white d-flex align-items-center">
                     <span class="badge rounded-pill bg-primary me-2">1</span>
                     <h5 class="mb-0">Choose a class</h5>
                     <span class="badge bg-light text-dark border ms-auto" id="classCount"></span>
                 </div>
-                <div class="card-body">
+                <div class="card-body rpt-step-body">
                     <div class="row g-3">
                         <div class="col-md-4">
                             <label class="form-label small text-muted mb-1" for="filterSemester">Semester</label>
@@ -41,269 +41,306 @@
                             <select class="form-select" id="classSelect"></select>
                         </div>
                     </div>
-                    <div class="small text-muted mt-2">
-                        Current semester is <strong>{{ current_semester }}</strong>.
-                        <a href="#" id="resetFilters">Reset filters</a>
+                    <div class="small mt-2 d-flex flex-wrap justify-content-between">
+                        <span class="text-muted">Current semester is <strong>{{ current_semester }}</strong> ·
+                            <a href="#" id="resetFilters">Reset filters</a></span>
+                        <span class="fw-semibold text-primary" id="selectionSummary"></span>
                     </div>
                 </div>
             </div>
 
-            <!-- Step 2: report type -->
+            <!-- Step 2 -->
             <div class="card" id="reportCard">
                 <div class="card-header bg-white d-flex align-items-center">
                     <span class="badge rounded-pill bg-primary me-2">2</span>
                     <h5 class="mb-0">Choose a report</h5>
                 </div>
-                <div class="card-body">
-                    <div class="alert alert-light border mb-3" id="pickClassHint">
+                <div class="card-body rpt-step-body">
+                    <div class="rpt-note mb-3" id="pickClassHint">
                         <i class="fas fa-arrow-up me-1"></i> Select a class above to enable the reports.
                     </div>
 
-                    <ul class="nav nav-pills mb-3" role="tablist">
-                        <li class="nav-item"><button class="nav-link active" data-bs-toggle="pill" data-bs-target="#tabSession" type="button"><i class="fas fa-calendar-day me-1"></i>Session</button></li>
-                        <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tabClass" type="button"><i class="fas fa-users me-1"></i>Class</button></li>
-                        <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tabStudent" type="button"><i class="fas fa-user-graduate me-1"></i>Student</button></li>
-                        <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tabTrend" type="button"><i class="fas fa-chart-line me-1"></i>Trend</button></li>
+                    <ul class="nav nav-pills mb-3" id="reportTabs">
+                        <li class="nav-item"><button type="button" class="nav-link active" data-tab="tabSession"><i class="fas fa-calendar-day me-1"></i>Session</button></li>
+                        <li class="nav-item"><button type="button" class="nav-link" data-tab="tabClass"><i class="fas fa-users me-1"></i>Class</button></li>
+                        <li class="nav-item"><button type="button" class="nav-link" data-tab="tabStudent"><i class="fas fa-user-graduate me-1"></i>Student</button></li>
+                        <li class="nav-item"><button type="button" class="nav-link" data-tab="tabTrend"><i class="fas fa-chart-line me-1"></i>Trend</button></li>
                     </ul>
 
-                    <div class="tab-content">
-                        <!-- Session -->
-                        <div class="tab-pane fade show active" id="tabSession">
-                            <p class="text-muted small">Attendance for one lesson of the selected class.</p>
-                            <label class="form-label" for="sessionSelect">Session</label>
-                            <select class="form-select mb-3" id="sessionSelect" disabled>
-                                <option value="">Select a class first…</option>
-                            </select>
-                            <button class="btn btn-primary" id="viewSessionBtn" disabled><i class="fas fa-eye me-1"></i>View session report</button>
-                        </div>
+                    <div class="rpt-pane" id="tabSession">
+                        <p class="text-muted small">Attendance for one lesson of the selected class.</p>
+                        <label class="form-label" for="sessionSelect">Session</label>
+                        <select class="form-select mb-1" id="sessionSelect" disabled>
+                            <option value="">Select a class first…</option>
+                        </select>
+                        <div class="small text-muted mb-3" id="sessionStatus"></div>
+                        <a href="#" class="btn btn-primary disabled" id="viewSessionBtn" aria-disabled="true"><i class="fas fa-eye me-1"></i>View session report</a>
+                    </div>
 
-                        <!-- Class -->
-                        <div class="tab-pane fade" id="tabClass">
-                            <p class="text-muted small">Every student's attendance across a date range.</p>
-                            <div class="row g-3 mb-3">
-                                <div class="col-sm-6"><label class="form-label" for="startDate">From</label><input type="date" class="form-control" id="startDate"></div>
-                                <div class="col-sm-6"><label class="form-label" for="endDate">To</label><input type="date" class="form-control" id="endDate"></div>
-                            </div>
-                            <button class="btn btn-success" id="viewClassBtn" disabled><i class="fas fa-eye me-1"></i>View class report</button>
+                    <div class="rpt-pane d-none" id="tabClass">
+                        <p class="text-muted small">Every student's attendance across a date range (leave blank for all dates).</p>
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-6"><label class="form-label" for="startDate">From</label><input type="date" class="form-control" id="startDate"></div>
+                            <div class="col-sm-6"><label class="form-label" for="endDate">To</label><input type="date" class="form-control" id="endDate"></div>
                         </div>
+                        <a href="#" class="btn btn-success disabled" id="viewClassBtn" aria-disabled="true"><i class="fas fa-eye me-1"></i>View class report</a>
+                    </div>
 
-                        <!-- Student -->
-                        <div class="tab-pane fade" id="tabStudent">
-                            <p class="text-muted small">One student's attendance history in the selected class.</p>
-                            <input type="search" class="form-control mb-2" id="studentSearch" placeholder="Search students…" disabled>
-                            <select class="form-select mb-3" id="studentSelect" size="6" disabled></select>
-                            <button class="btn btn-info text-white" id="viewStudentBtn" disabled><i class="fas fa-eye me-1"></i>View student report</button>
-                        </div>
+                    <div class="rpt-pane d-none" id="tabStudent">
+                        <p class="text-muted small">One student's attendance history in the selected class.</p>
+                        <input type="search" class="form-control mb-2" id="studentSearch" placeholder="Search by name or ID…" autocomplete="off">
+                        <select class="form-select mb-1" id="studentSelect" size="6"></select>
+                        <div class="small text-muted mb-3" id="studentStatus">Select a class first.</div>
+                        <a href="#" class="btn btn-info disabled" id="viewStudentBtn" aria-disabled="true"><i class="fas fa-eye me-1"></i>View student report</a>
+                    </div>
 
-                        <!-- Trend -->
-                        <div class="tab-pane fade" id="tabTrend">
-                            <p class="text-muted small">How attendance has moved over recent weeks.</p>
-                            <label class="form-label" for="trendDays">Period</label>
-                            <select class="form-select mb-3" id="trendDays">
-                                <option value="14">Last 14 days</option>
-                                <option value="30" selected>Last 30 days</option>
-                                <option value="60">Last 60 days</option>
-                                <option value="90">Last 90 days</option>
-                            </select>
-                            <button class="btn btn-warning" id="viewTrendBtn" disabled><i class="fas fa-chart-line me-1"></i>View trend</button>
-                        </div>
+                    <div class="rpt-pane d-none" id="tabTrend">
+                        <p class="text-muted small">How attendance has moved over recent weeks.</p>
+                        <label class="form-label" for="trendDays">Period</label>
+                        <select class="form-select mb-3" id="trendDays">
+                            <option value="14">Last 14 days</option>
+                            <option value="30" selected>Last 30 days</option>
+                            <option value="60">Last 60 days</option>
+                            <option value="90">Last 90 days</option>
+                        </select>
+                        <a href="#" class="btn btn-warning disabled" id="viewTrendBtn" aria-disabled="true"><i class="fas fa-chart-line me-1"></i>View trend</a>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- ============ Right: shortcuts ============ -->
+        <!-- Shortcuts -->
         <div class="col-lg-4">
             <div class="row g-3">
-                <div class="col-sm-6 col-lg-12">
-                    <div class="card h-100"><div class="card-body">
-                        <h6 class="mb-1"><i class="fas fa-bolt text-warning me-1"></i>Latest session</h6>
-                        <p class="text-muted small">Jump straight to your most recent session.</p>
-                        <button class="btn btn-outline-primary btn-sm" id="quickBtn">Open report</button>
-                    </div></div>
-                </div>
-                <div class="col-sm-6 col-lg-12">
-                    <div class="card h-100"><div class="card-body">
-                        <h6 class="mb-1"><i class="fas fa-exclamation-triangle text-danger me-1"></i>Low attendance alerts</h6>
-                        <p class="text-muted small">Students below your attendance threshold, across all classes.</p>
-                        <a class="btn btn-outline-danger btn-sm" href="{{ url_for('reports.low_attendance_alerts') }}">View alerts</a>
-                    </div></div>
-                </div>
-                <div class="col-sm-6 col-lg-12">
-                    <div class="card h-100"><div class="card-body">
-                        <h6 class="mb-1"><i class="fas fa-file-export text-secondary me-1"></i>Bulk export</h6>
-                        <p class="text-muted small">Several classes in a single Excel file.</p>
-                        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('reports.bulk_export') }}">Open bulk export</a>
-                    </div></div>
-                </div>
-                <div class="col-12">
-                    <div class="card"><div class="card-body small text-muted">
-                        <div class="d-flex justify-content-between"><span>Total classes</span><strong class="text-dark">{{ total_classes }}</strong></div>
-                        <div class="d-flex justify-content-between"><span>Active</span><strong class="text-dark">{{ active_classes }}</strong></div>
-                        <div class="d-flex justify-content-between"><span>This semester</span><strong class="text-dark">{{ current_semester_count }}</strong></div>
-                    </div></div>
-                </div>
+                <div class="col-sm-6 col-lg-12"><div class="card h-100"><div class="card-body">
+                    <h6 class="mb-1"><i class="fas fa-bolt text-warning me-1"></i>Latest session</h6>
+                    <p class="text-muted small">Jump straight to your most recent session.</p>
+                    <button type="button" class="btn btn-outline-primary btn-sm" id="quickBtn">Open report</button>
+                </div></div></div>
+                <div class="col-sm-6 col-lg-12"><div class="card h-100"><div class="card-body">
+                    <h6 class="mb-1"><i class="fas fa-exclamation-triangle text-danger me-1"></i>Low attendance alerts</h6>
+                    <p class="text-muted small">Students below your attendance threshold, across all classes.</p>
+                    <a class="btn btn-outline-danger btn-sm" href="{{ url_for('reports.low_attendance_alerts') }}">View alerts</a>
+                </div></div></div>
+                <div class="col-sm-6 col-lg-12"><div class="card h-100"><div class="card-body">
+                    <h6 class="mb-1"><i class="fas fa-file-export text-secondary me-1"></i>Bulk export</h6>
+                    <p class="text-muted small">Several classes in a single Excel file.</p>
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('reports.bulk_export') }}">Open bulk export</a>
+                </div></div></div>
+                <div class="col-12"><div class="card"><div class="card-body small text-muted">
+                    <div class="d-flex justify-content-between"><span>Total classes</span><strong class="text-dark">{{ total_classes }}</strong></div>
+                    <div class="d-flex justify-content-between"><span>Active</span><strong class="text-dark">{{ active_classes }}</strong></div>
+                    <div class="d-flex justify-content-between"><span>This semester</span><strong class="text-dark">{{ current_semester_count }}</strong></div>
+                </div></div></div>
             </div>
         </div>
     </div>
 </div>
 
+<script type="application/json" id="classData">{{ organized_classes_json | tojson }}</script>
+<script type="application/json" id="classDetails">{{ (class_details_json or {}) | tojson }}</script>
 <script>
 (function () {
-    // ---- data & URL templates (placeholders are swapped in JS) ----
-    const ALL = Object.values({{ organized_classes_json | tojson }})
-        .flatMap(byYear => Object.values(byYear).flat());
-    const CURRENT_SEM = "{{ current_semester }}";
-    const URL = {
-        session:  "{{ url_for('reports.session_report', session_id=0) }}",            // .../session/0
-        klass:    "{{ url_for('reports.class_report', class_id='__C__') }}",
-        student:  "{{ url_for('reports.student_report', student_id='__S__', class_id='__C__') }}",
-        trend:    "{{ url_for('reports.trend_analysis', class_id='__C__') }}",
-        sessions: "{{ url_for('reports.get_class_sessions', class_id='__C__') }}",
-        students: "{{ url_for('reports.get_class_students', class_id='__C__') }}",
-        recent:   "{{ url_for('reports.get_recent_session') }}"
-    };
-    const $id = id => document.getElementById(id);
-    const enc = encodeURIComponent;
-    const fill = (tpl, map) => Object.entries(map).reduce((u, [k, v]) => u.replace(k, enc(v)), tpl);
+  function showError(msg) {
+    var b = document.getElementById('jsError');
+    if (b) { b.textContent = 'Reports page error: ' + msg; b.classList.remove('d-none'); }
+    if (window.console) console.error(msg);
+  }
+  window.addEventListener('error', function (e) { showError(e.message); });
 
-    const els = {
-        sem: $id('filterSemester'), year: $id('filterYear'), cls: $id('classSelect'),
-        sessSel: $id('sessionSelect'), sessBtn: $id('viewSessionBtn'),
-        classBtn: $id('viewClassBtn'), trendBtn: $id('viewTrendBtn'),
-        stuSel: $id('studentSelect'), stuBtn: $id('viewStudentBtn'), stuSearch: $id('studentSearch')
-    };
-    let students = [];
+  try {
+    // Never returns null: a missing element yields an inert stand-in, so one absent node can't stop the page
+    var GHOST = { classList: { add: function(){}, remove: function(){}, toggle: function(){}, contains: function(){ return false; } }, style: {}, setAttribute: function(){}, removeAttribute: function(){}, textContent: '' };
+    var $ = function (id) { return document.getElementById(id) || GHOST; };
+    var enc = encodeURIComponent;
+    var encPath = function (v) { return String(v).split('/').map(enc).join('/'); };  // keeps S13/56786/24 intact
 
-    // ---- step 1: class filter ----
-    function filterClasses() {
-        const sem = els.sem.value, yr = els.year.value;
-        return ALL.filter(c => {
-            // semester is an integer (1/2) in the database, so compare as text
-            if (sem && String(c.semester) !== sem) return false;
-            if (yr && String(c.year) !== yr) return false;
-            return true;
-        }).sort((a, b) => (a.year - b.year) || a.class_name.localeCompare(b.class_name));
+    var raw = JSON.parse($('classData').textContent || '{}');
+    var DETAILS = JSON.parse($('classDetails').textContent || '{}');
+    var ALL = [];
+    Object.keys(raw).forEach(function (s) { Object.keys(raw[s]).forEach(function (y) { ALL = ALL.concat(raw[s][y]); }); });
+    var CURRENT_SEM = "{{ current_semester }}";
+
+    var ROUTES = {
+      session:  "{{ url_for('reports.session_report', session_id=0) }}",
+      klass:    "{{ url_for('reports.class_report', class_id='__C__') }}",
+      student:  "{{ url_for('reports.student_report', student_id='__S__', class_id='__C__') }}",
+      trend:    "{{ url_for('reports.trend_analysis', class_id='__C__') }}",
+      sessions: "{{ url_for('reports.get_class_sessions', class_id='__C__') }}",
+      students: "{{ url_for('reports.get_class_students', class_id='__C__') }}",
+      recent:   "{{ url_for('reports.get_recent_session') }}"
+    };
+    function build(tpl, c, s) {
+      var u = tpl;
+      if (c !== undefined) u = u.split('__C__').join(enc(c));
+      if (s !== undefined) u = u.split('__S__').join(encPath(s));
+      return u;
+    }
+
+    var el = {
+      sem: $('filterSemester'), year: $('filterYear'), cls: $('classSelect'),
+      sess: $('sessionSelect'), sessStatus: $('sessionStatus'),
+      stu: $('studentSelect'), stuSearch: $('studentSearch'), stuStatus: $('studentStatus'),
+      start: $('startDate'), end: $('endDate'), days: $('trendDays')
+    };
+    var btn = { sess: $('viewSessionBtn'), klass: $('viewClassBtn'), stu: $('viewStudentBtn'), trend: $('viewTrendBtn') };
+    var students = [];
+
+    // A link is either live (has an href) or disabled
+    function setLink(a, href) {
+      if (href) { a.setAttribute('href', href); a.classList.remove('disabled'); a.removeAttribute('aria-disabled'); a.removeAttribute('tabindex'); }
+      else { a.setAttribute('href', '#'); a.classList.add('disabled'); a.setAttribute('aria-disabled', 'true'); a.setAttribute('tabindex', '-1'); }
+    }
+
+    // Detect changes however the dropdown is implemented: native event, jQuery/plugin event, or plain polling
+    function watch(node, fn) {
+      var last = node.value;
+      function check() { if (node.value !== last) { last = node.value; fn(); } }
+      ['change', 'input', 'click', 'keyup'].forEach(function (ev) { node.addEventListener(ev, check); });
+      if (window.jQuery) window.jQuery(node).on('change', check);
+      setInterval(check, 250);
+      return function sync() { last = node.value; };
+    }
+
+    // tabs
+    document.querySelectorAll('#reportTabs [data-tab]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll('#reportTabs [data-tab]').forEach(function (x) { x.classList.remove('active'); });
+        document.querySelectorAll('.rpt-pane').forEach(function (p) { p.classList.add('d-none'); });
+        b.classList.add('active'); $(b.dataset.tab).classList.remove('d-none');
+      });
+    });
+
+    // Reports menu links (?type=session|class|student|trend) open the matching tab
+    var TYPE_TAB = { session: 'tabSession', 'class': 'tabClass', student: 'tabStudent', trend: 'tabTrend' };
+    var wantedTab = TYPE_TAB[new URLSearchParams(location.search).get('type')];
+    if (wantedTab) {
+      var tabBtn = document.querySelector('#reportTabs [data-tab="' + wantedTab + '"]');
+      if (tabBtn) tabBtn.click();
+    }
+
+    // ---- step 1 ----
+    function filtered() {
+      var sem = el.sem.value, yr = el.year.value;
+      return ALL.filter(function (c) {
+        return (!sem || String(c.semester) === sem) && (!yr || String(c.year) === yr);
+      }).sort(function (a, b) { return ((a.year || 0) - (b.year || 0)) || String(a.class_name).localeCompare(String(b.class_name)); });
     }
 
     function renderClasses() {
-        const list = filterClasses();
-        els.cls.innerHTML = '<option value="">' + (list.length ? 'Choose a class…' : 'No classes match') + '</option>';
-        const groups = {};
-        list.forEach(c => (groups[c.year || 1] = groups[c.year || 1] || []).push(c));
-        Object.keys(groups).sort().forEach(y => {
-            const g = document.createElement('optgroup');
-            g.label = 'Year ' + y;
-            groups[y].forEach(c => {
-                const o = document.createElement('option');
-                o.value = c.class_id;
-                o.textContent = `${c.class_name} (${c.course_code})`;
-                g.appendChild(o);
-            });
-            els.cls.appendChild(g);
-        });
-        $id('classCount').textContent = list.length + (list.length === 1 ? ' class' : ' classes');
-        if (list.length === 1) els.cls.value = list[0].class_id;
-        onClassChange();
+      var list = filtered();
+      el.cls.innerHTML = '';
+      el.cls.appendChild(new Option(list.length ? 'Choose a class…' : 'No classes match these filters', ''));
+      var groups = {};
+      list.forEach(function (c) { var y = c.year || 1; (groups[y] = groups[y] || []).push(c); });
+      Object.keys(groups).sort().forEach(function (y) {
+        var g = document.createElement('optgroup'); g.label = 'Year ' + y;
+        groups[y].forEach(function (c) { g.appendChild(new Option(c.class_name + ' (' + c.course_code + ')', c.class_id)); });
+        el.cls.appendChild(g);
+      });
+      $('classCount').textContent = list.length + (list.length === 1 ? ' class' : ' classes');
+      if (list.length === 1) el.cls.value = list[0].class_id;
+      syncClass(); onClassChange();
     }
 
-    // ---- step 2: react to the chosen class ----
-    function onClassChange() {
-        const id = els.cls.value;
-        $id('pickClassHint').style.display = id ? 'none' : '';
-        [els.classBtn, els.trendBtn].forEach(b => b.disabled = !id);
-        resetSelect(els.sessSel, 'Select a class first…');
-        resetSelect(els.stuSel, '');
-        els.stuSearch.disabled = true; els.stuSearch.value = '';
-        els.sessBtn.disabled = els.stuBtn.disabled = true;
-        students = [];
-        if (!id) return;
-        loadSessions(id);
-        loadStudents(id);
-    }
-
-    function resetSelect(sel, text) {
-        sel.innerHTML = text ? `<option value="">${text}</option>` : '';
-        sel.disabled = true;
-    }
-
-    async function getJSON(url) {
-        const r = await fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
-        if (!r.ok) throw new Error(r.status);
-        return r.json();
-    }
-
-    async function loadSessions(classId) {
-        els.sessSel.innerHTML = '<option value="">Loading sessions…</option>';
-        try {
-            const sessions = await getJSON(fill(URL.sessions, { '__C__': classId }));
-            if (classId !== els.cls.value) return;           // class changed while loading
-            if (!sessions.length) { resetSelect(els.sessSel, 'No sessions for this class yet'); return; }
-            els.sessSel.innerHTML = '<option value="">Choose a session…</option>' + sessions.map(s =>
-                `<option value="${s.session_id}">${s.date} · ${s.start_time || ''}${s.end_time ? '–' + s.end_time : ''} · ${s.status} · ${s.attendance_count}/${s.total_students} present</option>`
-            ).join('');
-            els.sessSel.disabled = false;
-        } catch (e) { resetSelect(els.sessSel, 'Could not load sessions'); }
-    }
-
-    async function loadStudents(classId) {
-        try {
-            students = await getJSON(fill(URL.students, { '__C__': classId }));
-            if (classId !== els.cls.value) return;
-            els.stuSearch.disabled = false;
-            renderStudents();
-        } catch (e) { els.stuSel.innerHTML = '<option>Could not load students</option>'; }
+    // ---- step 2 ----
+    function fillSessions(list) {
+      if (!list.length) { el.sess.innerHTML = ''; el.sess.appendChild(new Option('No sessions for this class yet', '')); el.sess.disabled = true; return; }
+      el.sess.innerHTML = '';
+      el.sess.appendChild(new Option('Choose a session… (' + list.length + ')', ''));
+      list.forEach(function (s) {
+        var t = (s.start_time || '') + (s.end_time ? '–' + s.end_time : '');
+        el.sess.appendChild(new Option(s.date + ' · ' + t + ' · ' + s.status + ' · ' + s.present + '/' + s.total + ' present', s.session_id));
+      });
+      el.sess.disabled = false;
+      syncSession();
     }
 
     function renderStudents() {
-        const q = els.stuSearch.value.trim().toLowerCase();
-        const shown = students.filter(s => `${s.fname} ${s.lname} ${s.student_id}`.toLowerCase().includes(q));
-        els.stuSel.innerHTML = shown.length
-            ? shown.map(s => `<option value="${s.student_id}">${s.fname} ${s.lname} (${s.student_id})</option>`).join('')
-            : '<option disabled>No students found</option>';
-        els.stuSel.disabled = !students.length;
-        els.stuBtn.disabled = true;
+      var q = el.stuSearch.value.trim().toLowerCase();
+      var shown = students.filter(function (s) { return (s.name + ' ' + s.student_id).toLowerCase().indexOf(q) !== -1; });
+      el.stu.innerHTML = '';
+      shown.forEach(function (s) { el.stu.appendChild(new Option(s.name + ' (' + s.student_id + ')', s.student_id)); });
+      el.stuStatus.textContent = students.length
+        ? shown.length + ' of ' + students.length + ' students' + (shown.length ? '' : ' — nothing matches your search')
+        : 'No students are enrolled in this class';
+      syncStudent(); updateStudentLink();
     }
 
-    // ---- navigation ----
-    els.sessSel.addEventListener('change', () => els.sessBtn.disabled = !els.sessSel.value);
-    els.stuSel.addEventListener('change', () => els.stuBtn.disabled = !els.stuSel.value);
-    els.stuSearch.addEventListener('input', renderStudents);
+    function fallbackFetch(url, onOk, onFail) {
+      fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(onOk).catch(function (e) { onFail(String(e.message || e)); });
+    }
 
-    els.sessBtn.addEventListener('click', () => {
-        if (els.sessSel.value) location.href = URL.session.replace(/0$/, els.sessSel.value);
+    function onClassChange() {
+      var id = el.cls.value;
+      var cls = ALL.filter(function (c) { return String(c.class_id) === id; })[0];
+      $('pickClassHint').classList.toggle('d-none', !!id);
+      setLink(btn.klass, id ? classUrl() : null);
+      setLink(btn.trend, id ? trendUrl() : null);
+      setLink(btn.sess, null); setLink(btn.stu, null);
+      el.sess.innerHTML = ''; el.sess.appendChild(new Option(id ? 'Loading sessions…' : 'Select a class first…', '')); el.sess.disabled = true;
+      el.stu.innerHTML = ''; students = [];
+      el.stuSearch.value = '';
+      el.sessStatus.textContent = '';
+      $('selectionSummary').textContent = '';
+      el.stuStatus.textContent = id ? '' : 'Select a class first.';
+      if (!id) return;
+
+      var d = DETAILS[id];
+      if (d) {
+        fillSessions(d.sessions); students = d.students; renderStudents();
+        $('selectionSummary').textContent = (cls ? cls.class_name + ': ' : '') + d.sessions.length + ' sessions · ' + d.students.length + ' students';
+      } else {                     // page was rendered without embedded data: load on demand
+        fallbackFetch(build(ROUTES.sessions, id), function (list) {
+          fillSessions(list.map(function (s) { return { session_id: s.session_id, date: s.date, start_time: s.start_time, end_time: s.end_time, status: s.status, present: s.attendance_count, total: s.total_students }; }));
+        }, function (m) { el.sess.innerHTML = ''; el.sess.appendChild(new Option('Could not load sessions', '')); el.sessStatus.textContent = m; });
+        fallbackFetch(build(ROUTES.students, id), function (list) {
+          students = list.map(function (s) { return { student_id: s.student_id, name: (s.fname + ' ' + s.lname).trim() }; }); renderStudents();
+        }, function (m) { el.stuStatus.textContent = 'Could not load students: ' + m; });
+      }
+    }
+
+    // ---- link builders ----
+    function classUrl() {
+      var qs = [];
+      if (el.start.value) qs.push('start_date=' + enc(el.start.value));
+      if (el.end.value) qs.push('end_date=' + enc(el.end.value));
+      return build(ROUTES.klass, el.cls.value) + (qs.length ? '?' + qs.join('&') : '');
+    }
+    function trendUrl() { return build(ROUTES.trend, el.cls.value) + '?days=' + enc(el.days.value); }
+    function updateStudentLink() { setLink(btn.stu, el.cls.value && el.stu.value ? build(ROUTES.student, el.cls.value, el.stu.value) : null); }
+    function updateSessionLink() { setLink(btn.sess, el.sess.value ? ROUTES.session.replace(/0$/, el.sess.value) : null); }
+
+    // ---- wiring ----
+    var syncClass = watch(el.cls, onClassChange);
+    var syncSession = watch(el.sess, updateSessionLink);
+    var syncStudent = watch(el.stu, updateStudentLink);
+    watch(el.sem, renderClasses);
+    watch(el.year, renderClasses);
+    watch(el.days, function () { if (el.cls.value) setLink(btn.trend, trendUrl()); });
+    [el.start, el.end].forEach(function (i) {
+      ['change', 'input'].forEach(function (ev) { i.addEventListener(ev, function () { if (el.cls.value) setLink(btn.klass, classUrl()); }); });
     });
-    els.classBtn.addEventListener('click', () => {
-        const qs = new URLSearchParams();
-        if ($id('startDate').value) qs.set('start_date', $id('startDate').value);
-        if ($id('endDate').value) qs.set('end_date', $id('endDate').value);
-        location.href = fill(URL.klass, { '__C__': els.cls.value }) + (qs.toString() ? '?' + qs : '');
+    el.stuSearch.addEventListener('input', renderStudents);
+    el.stuSearch.addEventListener('keyup', renderStudents);
+
+    $('quickBtn').addEventListener('click', function () {
+      fallbackFetch(ROUTES.recent, function (s) { location.href = ROUTES.session.replace(/0$/, s.session_id); },
+                    function () { alert('No recent session found.'); });
     });
-    els.stuBtn.addEventListener('click', () => {
-        if (els.stuSel.value) location.href = fill(URL.student, { '__C__': els.cls.value, '__S__': els.stuSel.value });
-    });
-    els.trendBtn.addEventListener('click', () => {
-        location.href = fill(URL.trend, { '__C__': els.cls.value }) + '?days=' + $id('trendDays').value;
-    });
-    $id('quickBtn').addEventListener('click', async () => {
-        try {
-            const s = await getJSON(URL.recent);
-            location.href = URL.session.replace(/0$/, s.session_id);
-        } catch (e) { alert('No recent session found.'); }
+    $('resetFilters').addEventListener('click', function (ev) {
+      ev.preventDefault(); el.sem.value = CURRENT_SEM; el.year.value = ''; renderClasses();
     });
 
-    [els.sem, els.year].forEach(e => e.addEventListener('change', renderClasses));
-    els.cls.addEventListener('change', onClassChange);
-    $id('resetFilters').addEventListener('click', ev => {
-        ev.preventDefault(); els.sem.value = CURRENT_SEM; els.year.value = ''; renderClasses();
-    });
-
-    // default dates for the class report: last 30 days
-    const today = new Date(), back = new Date(); back.setDate(today.getDate() - 30);
-    $id('endDate').value = today.toISOString().slice(0, 10);
-    $id('startDate').value = back.toISOString().slice(0, 10);
+    // default class-report range: last 30 days
+    var today = new Date(), back = new Date(); back.setDate(today.getDate() - 30);
+    el.end.value = today.toISOString().slice(0, 10);
+    el.start.value = back.toISOString().slice(0, 10);
 
     renderClasses();
+  } catch (e) { showError(e.message || e); }
 })();
 </script>
 {% endblock %}

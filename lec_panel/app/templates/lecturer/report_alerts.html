@@ -47,7 +47,7 @@
                             <td>{{ s.student_id }}</td>
                             <td>{{ s.name }}<div class="small text-muted">{{ s.email or '' }}</div></td>
                             <td>{{ s.class_name }}</td><td>{{ s.course_code }}</td>
-                            <td class="text-center"><span class="badge bg-success">{{ s.attended }}</span></td>
+                            <td class="text-center"><span class="badge-status badge-present">{{ s.attended }}</span></td>
                             <td class="text-center"><span class="badge bg-secondary">{{ s.total_sessions }}</span></td>
                             <td data-order="{{ s.attendance_rate }}">{{ rate_cell(s.attendance_rate) }}</td>
                             <td class="text-end text-nowrap">

@@ -50,9 +50,9 @@
                     {% for s in report_data.students %}
                         <tr>
                             <td>{{ s.student_id }}</td><td>{{ s.name }}</td><td>{{ s.email or '—' }}</td>
-                            <td class="text-center"><span class="badge bg-success">{{ s.present }}</span></td>
-                            <td class="text-center"><span class="badge bg-warning text-dark">{{ s.late }}</span></td>
-                            <td class="text-center"><span class="badge bg-danger">{{ s.absent }}</span></td>
+                            <td class="text-center"><span class="badge-status badge-present">{{ s.present }}</span></td>
+                            <td class="text-center"><span class="badge-status badge-late">{{ s.late }}</span></td>
+                            <td class="text-center"><span class="badge-status badge-absent">{{ s.absent }}</span></td>
                             <td data-order="{{ s.attendance_rate }}">{{ rate_cell(s.attendance_rate) }}</td>
                             <td class="text-end"><a class="btn btn-sm btn-outline-primary" title="Student report"
                                 href="{{ url_for('reports.student_report', student_id=s.student_id, class_id=ci.class_id) }}"><i class="fas fa-eye"></i></a></td>

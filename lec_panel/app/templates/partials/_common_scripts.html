@@ -31,11 +31,16 @@
         const alertDiv = document.createElement('div');
         alertDiv.className = `alert alert-${category === 'error' ? 'danger' : category} alert-dismissible fade show`;
         alertDiv.setAttribute('role', 'alert');
-        alertDiv.innerHTML = `
-            <i class="fas fa-${iconMap[category]} me-2"></i>
-            <strong>${titleMap[category]}</strong> ${message}
-            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-        `;
+        const icon = document.createElement('i');
+        icon.className = 'fas fa-' + (iconMap[category] || 'info-circle') + ' me-2';
+        const title = document.createElement('strong');
+        title.textContent = titleMap[category] || 'Info!';
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'btn-close';
+        closeBtn.setAttribute('data-bs-dismiss', 'alert');
+        closeBtn.setAttribute('aria-label', 'Close');
+        alertDiv.append(icon, title, ' ' + message, closeBtn);   // text node: never parsed as HTML
         
         flashContainer.appendChild(alertDiv);
         
@@ -48,7 +53,8 @@
     
     // Auto-dismiss alerts
     document.addEventListener('DOMContentLoaded', function() {
-        const alerts = document.querySelectorAll('.alert');
+        // Only flash messages auto-dismiss; .alert elements used as page content must stay
+        const alerts = document.querySelectorAll('.flash-messages .alert');
         alerts.forEach(function(alert) {
             setTimeout(function() {
                 const bsAlert = new bootstrap.Alert(alert);
